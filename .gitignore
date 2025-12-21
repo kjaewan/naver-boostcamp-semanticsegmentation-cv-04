@@ -1,0 +1,21 @@
+# Python venv
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# Jupyter / IDE
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Data
+data/
+datasets/
+logs/
+outputs/
+checkpoints/
+
+#code (baseline code)
+code/
