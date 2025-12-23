@@ -47,6 +47,10 @@ random.seed(RANDOM_SEED)
 def parse_args():
     p = argparse.ArgumentParser()
 
+    # train / validation 불러오기 옵션
+    p.add_argument("--fold", type=int, default=0, help="fold index (0~4)")
+    p.add_argument("--split_dir", type=str, default="./data/splits", help="directory containing split csv files")
+
     # loss
     p.add_argument("--loss", type=str, default="bce",
                    choices=["bce", "bce_pos", "dice", "bce_dice", "focal", "focal_dice"])
@@ -123,7 +127,8 @@ SAVED_DIR = "checkpoints"
 if not os.path.exists(SAVED_DIR):                                                           
     os.makedirs(SAVED_DIR)
 
-
+IMAGE_ROOT = "./data/train/DCM"
+LABEL_ROOT = "./data/train/outputs_json"
 
 CLASSES = [
     'finger-1', 'finger-2', 'finger-3', 'finger-4', 'finger-5',
@@ -134,13 +139,136 @@ CLASSES = [
     'Triquetrum', 'Pisiform', 'Radius', 'Ulna',
 ]
 
+CLASS2IND = {v: i for i, v in enumerate(CLASSES)}
+
+IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
 
 
 
-#spilt dataset
-train_dataset = MkSpData.XRayDataset(is_train=True, transforms=tf)
-valid_dataset = MkSpData.XRayDataset(is_train=False, transforms=tf)
+
+#CSV파일 불러오기.
+print("\n##############################")
+print("CSV파일을 불러옵니다\n\n")
+print(f"파일 위치: {ARGS.split_dir}/split_fold{ARGS.fold}.csv")
+split_csv = os.path.join(ARGS.split_dir, f"split_fold{ARGS.fold}.csv")
+
+split_df = pd.read_csv(split_csv)
+
+train_df = split_df[split_df["split"] == "train"].reset_index(drop=True)
+valid_df = split_df[split_df["split"] == "valid"].reset_index(drop=True)
+
+train_images = train_df["image_rel"].tolist()
+train_labels = train_df["label_rel"].tolist()
+
+valid_images = valid_df["image_rel"].tolist()
+valid_labels = valid_df["label_rel"].tolist()
+
+print("\n불러오기 예시")
+print(f"[Fold {ARGS.fold}] train={len(train_images)} valid={len(valid_images)}")
+print("[Train] first:", train_images[0], "|", train_labels[0])
+print("[Valid] first:", valid_images[0], "|", valid_labels[0])
+
+
+
+#Dataset만들기
+class XRayDataset(Dataset):
+    def __init__(self, filenames, labelnames, is_train=True, transforms=None):
+        """
+        filenames: list of relative image paths (e.g., 'ID004/image1661....png')
+        labelnames: list of relative json paths  (e.g., 'ID004/image1661....json')
+        is_train: True -> apply transforms to both image/mask
+                  False -> apply transforms only to image (mask stays as generated)
+        transforms: albumentations-like callable that returns dict with 'image' and (optionally) 'mask'
+        """
+        if len(filenames) != len(labelnames):
+            raise ValueError(f"filenames and labelnames must have same length: {len(filenames)} vs {len(labelnames)}")
+
+        self.filenames = list(filenames)
+        self.labelnames = list(labelnames)
+        self.is_train = is_train
+        self.transforms = transforms
+
+    def __len__(self):
+        return len(self.filenames)
+
+    def __getitem__(self, idx):
+        # 1) Load image
+        image_rel = self.filenames[idx]
+        image_path = os.path.join(IMAGE_ROOT, image_rel)
+
+        image = cv2.imread(image_path, cv2.IMREAD_COLOR)
+        if image is None:
+            raise FileNotFoundError(f"Failed to read image: {image_path}")
+
+        image = image.astype(np.float32) / 255.0  # [H, W, 3], float32
+
+        # 2) Build multi-channel mask from json polygons
+        label_rel = self.labelnames[idx]
+        label_path = os.path.join(LABEL_ROOT, label_rel)
+
+        h, w = image.shape[:2]
+        mask = np.zeros((h, w, len(CLASSES)), dtype=np.uint8)
+
+        with open(label_path, "r") as f:
+            data = json.load(f)
+
+        annotations = data.get("annotations", [])
+        for ann in annotations:
+            cls_name = ann["label"]
+            cls_idx = CLASS2IND[cls_name]
+            pts = np.array(ann["points"], dtype=np.int32)
+
+            ch = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillPoly(ch, [pts], 1)
+            mask[..., cls_idx] = ch
+
+        # 3) Apply transforms
+        if self.transforms is not None:
+            if self.is_train:
+                out = self.transforms(image=image, mask=mask)
+                image = out["image"]
+                mask = out["mask"]
+            else:
+                out = self.transforms(image=image)
+                image = out["image"]
+                # keep mask as-is
+
+        # 4) To tensor: CHW
+        if isinstance(image, np.ndarray):
+            image = image.transpose(2, 0, 1)  # HWC -> CHW
+            image = torch.from_numpy(image).float()
+        else:
+            # If transforms already returned torch tensor, assume CHW
+            image = image.float()
+
+        # mask: HWC -> CHW
+        if isinstance(mask, np.ndarray):
+            mask = mask.transpose(2, 0, 1)
+            mask = torch.from_numpy(mask).float()
+        else:
+            mask = mask.float()
+
+        return image, mask
+
+
+
+
+print("\n##############################")
+print("Dataset을 만듭니다.\n\n")
+train_dataset = XRayDataset(
+    filenames=train_images,
+    labelnames=train_labels,
+    is_train=True,
+    transforms=tf,   # train augmentation
+)
+
+valid_dataset = XRayDataset(
+    filenames=valid_images,
+    labelnames=valid_labels,
+    is_train=False,
+    transforms=tf,   # valid는 img에 대해서만
+)
 
 # -------------------------
 # Dataset sanity check
@@ -158,6 +286,8 @@ print("\n[Valid] first few filenames/labelnames:")
 for i in range(min(N, len(valid_dataset))):
     print(f"{i:02d} | img: {valid_dataset.filenames[i]} | json: {valid_dataset.labelnames[i]}")
 
+
+
 # (추가) 파일 단위 겹침 검사
 train_files = set(train_dataset.filenames)
 valid_files = set(valid_dataset.filenames)
@@ -165,6 +295,8 @@ overlap_files = train_files & valid_files
 print(f"\nOverlap check (image filenames): {len(overlap_files)}")
 if overlap_files:
     print("Overlap examples:", list(overlap_files)[:10])
+
+
 
 # (추가) 그룹(폴더) 단위 겹침 검사: 사람 단위 분리가 진짜 됐는지 확인
 train_groups = {os.path.dirname(f) for f in train_dataset.filenames}
@@ -176,11 +308,7 @@ if overlap_groups:
 
 
 
-
-
-
-
-
+#Dataloader 생성.
 train_loader = DataLoader(
     dataset=train_dataset, 
     batch_size=BATCH_SIZE,
