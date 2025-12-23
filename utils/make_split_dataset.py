@@ -1,24 +1,24 @@
+#--------------------------------#
+#dataset을 validation와 train으로 분리
+#GroupstrafiedKflod
+#각 폴드별로 val,train 각각 CSV로 저장
+#--------------------------------#
+
+
+
 # python native
 import os
 import json
 
-# torch
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader
-from torchvision import models
+import argparse
 
 # external library
-import cv2
 import numpy as np
 import pandas as pd
-from tqdm.auto import tqdm
 from sklearn.model_selection import GroupKFold
-import albumentations as A
 
-
+RANDOM_SEED = 21
+np.random.seed(RANDOM_SEED)
 
 IMAGE_ROOT = "./data/train/DCM"
 LABEL_ROOT = "./data/train/outputs_json"
@@ -39,158 +39,146 @@ CLASS2IND = {v: i for i, v in enumerate(CLASSES)}
 IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
 
-#확장자명 png인 파일 찾기
-pngs = {
-    os.path.relpath(os.path.join(root, fname), start=IMAGE_ROOT)
-    for root, _dirs, files in os.walk(IMAGE_ROOT)
-    for fname in files
-    if os.path.splitext(fname)[1].lower() == ".png"
-}
 
-print(f"인식된 이미지 개수: {len(pngs)}")
+def _collect_files(root_dir: str, ext: str):
+    """
+    Collect files deterministically across machines.
+    - Sort dirs/files during os.walk
+    - '/'로 normalize해줌. -> 근데 어차피 csv로 뽑아주니까 의미 크게 없음
+    """
+    results = []
+    for root, dirs, files in os.walk(root_dir):
+        dirs.sort()
+        files.sort()
+        for fname in files:
+            if os.path.splitext(fname)[1].lower() == ext:
+                rel = os.path.relpath(os.path.join(root, fname), start=root_dir)
+                rel = rel.replace("\\", "/")  # normalize for Windows/Linux
+                results.append(rel)
+    results = sorted(results)
+    return results
 
-if len(pngs) == 0:
-    raise FileNotFoundError(
-        f"No .png files found under IMAGE_ROOT='{IMAGE_ROOT}'. "
-        "Check the path and file extensions."
-    )
+
+def _pair_check(pngs, jsons):
+    # Check one-to-one pairing by stem (path without extension)
+    png_stems = {os.path.splitext(p)[0] for p in pngs}
+    json_stems = {os.path.splitext(j)[0] for j in jsons}
+
+    missing_png = sorted(json_stems - png_stems)
+    missing_json = sorted(png_stems - json_stems)
+
+    if missing_png or missing_json:
+        msg_parts = []
+        if missing_png:
+            msg_parts.append(f"[JSON only -> missing PNG] count={len(missing_png)} examples={missing_png[:10]}")
+        if missing_json:
+            msg_parts.append(f"[PNG only -> missing JSON] count={len(missing_json)} examples={missing_json[:10]}")
+        raise ValueError("File pair mismatch:\n" + "\n".join(msg_parts))
 
 
 
-#확장자명 json인 파일 찾기
-jsons = {
-    os.path.relpath(os.path.join(root, fname), start=LABEL_ROOT)
-    for root, _dirs, files in os.walk(LABEL_ROOT)
-    for fname in files
-    if os.path.splitext(fname)[1].lower() == ".json"
-}
+def make_split_file(out_path: str, fold: int = 0, n_splits: int = 5):
+    """
+    Create split file (csv or json).
+    fold: which fold to use as validation
+    n_splits=5 -> validation ~20%
+    """
 
-print(f"인식된 json 개수: {len(jsons)}")
+    pngs = _collect_files(IMAGE_ROOT, ".png")
+    jsons = _collect_files(LABEL_ROOT, ".json")
 
-if len(pngs) == 0:
-    raise FileNotFoundError(
-        f"No .png files found under IMAGE_ROOT='{IMAGE_ROOT}'. "
-        "Check the path and file extensions."
-    )
+    print(f"인식된 이미지 개수: {len(pngs)}")
+    print(f"인식된 json 개수: {len(jsons)}")
 
-#짝 맞는지 확인
-jsons_fn_prefix = {os.path.splitext(fname)[0] for fname in jsons}
-pngs_fn_prefix = {os.path.splitext(fname)[0] for fname in pngs}
-
-missing_png  = sorted(jsons_fn_prefix - pngs_fn_prefix)   # json only
-missing_json = sorted(pngs_fn_prefix - jsons_fn_prefix)   # png only
-
-if missing_png or missing_json:
-    msg_parts = []
-    if missing_png:
-        msg_parts.append(
-            f"[JSON only -> missing PNG] count={len(missing_png)} examples={missing_png[:10]}"
+    if len(pngs) == 0:
+        raise FileNotFoundError(
+            f"No .png files found under IMAGE_ROOT='{IMAGE_ROOT}'. Check the path and file extensions."
         )
-    if missing_json:
-        msg_parts.append(
-            f"[PNG only -> missing JSON] count={len(missing_json)} examples={missing_json[:10]}"
+    if len(jsons) == 0: 
+        raise FileNotFoundError(
+            f"No .json files found under LABEL_ROOT='{LABEL_ROOT}'. Check the path and file extensions."
         )
-    raise ValueError("File pair mismatch:\n" + "\n".join(msg_parts))
+
+    _pair_check(pngs, jsons)
+
+    #pngs.sort()
+    #jsons.sort()
+
+    # Make aligned pairs (image_rel, label_rel)
+    json_map = {os.path.splitext(j)[0]: j for j in jsons}
+    image_rels = []
+    label_rels = []
+    groups = []
+
+    for img in pngs:
+        stem = os.path.splitext(img)[0] #확장자 제거
+        image_rels.append(img)
+        label_rels.append(json_map[stem])
+        groups.append(os.path.dirname(img))  # group by folder (e.g., ID004)
+
+    image_rels = np.array(image_rels)
+    label_rels = np.array(label_rels)
+    groups = np.array(groups)
+
+    ys = np.zeros(len(image_rels), dtype=np.int64)  # dummy labels
+    gkf = GroupKFold(n_splits=n_splits)
+    splits = list(gkf.split(image_rels, ys, groups))
+
+
+    def save_df_for_fold(fold_i: int, out_path_i: str):
+        df = pd.DataFrame({
+            "image_rel": image_rels,
+            "label_rel": label_rels,
+            "group": groups,
+        })
+        df["split"] = "train"
+        _, valid_idx = splits[fold_i]
+        df.loc[valid_idx, "split"] = "valid"
+
+        os.makedirs(os.path.dirname(out_path_i) or ".", exist_ok=True)
+        if out_path_i.lower().endswith(".json"):
+            records = df.to_dict(orient="records")
+            with open(out_path_i, "w") as f:
+                json.dump(records, f, indent=2)
+        else:
+            df.to_csv(out_path_i, index=False)
+
+        print(f"Saved: {out_path_i} | train={(df['split']=='train').sum()} valid={(df['split']=='valid').sum()}")
+
+        #검증코드
+        print("\n[Train] first few filenames/labelnames:")
+        tr = df[df["split"] == "train"].head(10)
+        for i, row in enumerate(tr.itertuples(index=False)):
+            print(f"{i:02d} | img: {row.image_rel} | json: {row.label_rel}")
+
+        print("\n[Valid] first few filenames/labelnames:")
+        va = df[df["split"] == "valid"].head(10)
+        for i, row in enumerate(va.itertuples(index=False)):
+            print(f"{i:02d} | img: {row.image_rel} | json: {row.label_rel}")
+
+
+    if fold == -1:
+        # Save all folds: split_fold0.csv ... split_fold4.csv
+        base, ext = os.path.splitext(out_path)
+        for fold_i in range(n_splits):
+            print(f"{fold_i}번째 fold\n")
+            out_path_i = f"{base}_fold{fold_i}{ext}"
+            save_df_for_fold(fold_i, out_path_i)
+        return
+    else:
+        # Save only one fold (original behavior)
+        if fold < 0 or fold >= n_splits:
+            raise ValueError(f"Invalid fold={fold}. Must be in [0, {n_splits-1}] or -1 for all folds.")
+        save_df_for_fold(fold, out_path)
 
 
 
-#png 및 json 정렬
-pngs = sorted(pngs)
-jsons = sorted(jsons)
 
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=str, default="./data/splits/split.csv", help="output csv or json path")
+    parser.add_argument("--fold", type=int, default=-1, help="fold index for validation")
+    parser.add_argument("--n_splits", type=int, default=5)
+    args = parser.parse_args()
 
-
-
-class XRayDataset(Dataset):
-    def __init__(self, is_train=True, transforms=None):
-        _filenames = np.array(pngs)
-        _labelnames = np.array(jsons)
-        
-        # split train-valid
-        # 한 폴더 안에 한 인물의 양손에 대한 `.dcm` 파일이 존재하기 때문에
-        # 폴더 이름을 그룹으로 해서 GroupKFold를 수행합니다.
-        # 동일 인물의 손이 train, valid에 따로 들어가는 것을 방지합니다.
-        groups = [os.path.dirname(fname) for fname in _filenames]
-        
-        # dummy label
-        ys = [0 for fname in _filenames]
-        
-        # 전체 데이터의 20%를 validation data로 쓰기 위해 `n_splits`를
-        # 5으로 설정하여 KFold를 수행합니다.
-        gkf = GroupKFold(n_splits=5)
-        
-        filenames = []
-        labelnames = []
-        for i, (x, y) in enumerate(gkf.split(_filenames, ys, groups)):
-            if is_train:
-                # 0번을 validation dataset으로 사용합니다.
-                if i == 0:
-                    continue
-                    
-                filenames += list(_filenames[y])
-                labelnames += list(_labelnames[y])
-            
-            else:
-                filenames = list(_filenames[y])
-                labelnames = list(_labelnames[y])
-                
-                # skip i > 0
-                break
-        
-        self.filenames = filenames
-        self.labelnames = labelnames
-        self.is_train = is_train
-        self.transforms = transforms
-    
-    def __len__(self):
-        return len(self.filenames)
-    
-    def __getitem__(self, item):
-        image_name = self.filenames[item]
-        image_path = os.path.join(IMAGE_ROOT, image_name)
-        
-        image = cv2.imread(image_path)
-        image = image / 255.
-        
-        label_name = self.labelnames[item]
-        label_path = os.path.join(LABEL_ROOT, label_name)
-        
-        # (H, W, NC) 모양의 label을 생성합니다.
-        label_shape = tuple(image.shape[:2]) + (len(CLASSES), )
-        label = np.zeros(label_shape, dtype=np.uint8)
-        
-        # label 파일을 읽습니다.
-        with open(label_path, "r") as f:
-            annotations = json.load(f)
-        annotations = annotations["annotations"]
-        
-        # 클래스 별로 처리합니다.
-        for ann in annotations:
-            c = ann["label"]
-            class_ind = CLASS2IND[c]
-            points = np.array(ann["points"])
-            
-            # polygon 포맷을 dense한 mask 포맷으로 바꿉니다.
-            class_label = np.zeros(image.shape[:2], dtype=np.uint8)
-            cv2.fillPoly(class_label, [points], 1)
-            label[..., class_ind] = class_label
-        
-        if self.transforms is not None:
-            inputs = {"image": image, "mask": label} if self.is_train else {"image": image}
-            result = self.transforms(**inputs)
-            
-            image = result["image"]
-            label = result["mask"] if self.is_train else label
-
-        # to tenser will be done later
-        image = image.transpose(2, 0, 1)    # channel first 포맷으로 변경합니다. (H,W,C) → (C,H,W)
-        label = label.transpose(2, 0, 1)
-        
-        image = torch.from_numpy(image).float()
-        label = torch.from_numpy(label).float()
-            
-        return image, label
-    
-
-
-    
+    make_split_file(out_path=args.out, fold=args.fold, n_splits=args.n_splits)
