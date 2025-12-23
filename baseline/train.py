@@ -300,7 +300,7 @@ def load_model(model_name: str, num_classes: int, pretrained: bool):
     return module.build_model(num_classes=num_classes, pretrained=pretrained)
 
 
-def save_model(model, file_name='fcn_resnet50_best_model.pt'):
+def save_model(model, file_name):
     output_path = os.path.join(SAVED_DIR, file_name)
     torch.save(model, output_path)
 
@@ -408,7 +408,7 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler):
                 print(f"Best performance at epoch: {epoch + 1}, {best_dice:.4f} -> {dice:.4f}")
                 print(f"Save model in {SAVED_DIR}")
                 best_dice = dice
-                save_model(model, file_name = CFG.model.name)
+                save_model(model, file_name = f"{CFG.model.name}.pth")
 
 
 
