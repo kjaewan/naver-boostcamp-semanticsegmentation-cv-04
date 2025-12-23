@@ -34,7 +34,6 @@ import utils.loss as L
 import utils.optimizer as Opt
 import utils.scheduler as Sch
 
-
 RANDOM_SEED = 21
 torch.manual_seed(RANDOM_SEED)
 torch.cuda.manual_seed(RANDOM_SEED)

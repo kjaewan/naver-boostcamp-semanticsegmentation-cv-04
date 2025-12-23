@@ -1,5 +1,5 @@
 #CSV파일로 변환하는 과정 포함.
-
+#TTA 포함
 
 import os
 import json
@@ -26,35 +26,35 @@ from torchvision import models
 
 # 추가
 import argparse
-
-
-def valid_model_name(name: str) -> str:
-    # checkpoints/<name>.py 가 실제로 있는지 검사
-    path = os.path.join("checkpoints", f"{name}.pth")
-    if not os.path.isfile(path):
-        raise argparse.ArgumentTypeError(
-            f"Model file not found: {path} (you passed --model {name})"
-        )
-    return name
+from omegaconf import OmegaConf
+from utils.TTA import predict_with_tta
 
 def parse_args():
     p = argparse.ArgumentParser()
-
-    p.add_argument(
-        "--model",
-        type=valid_model_name,  # 여기서 검증
-        default="fcn_resnet50",
-        help="models/ 아래의 파일명 (확장자 .py 제외)"
-    )
-
+    p.add_argument("--config", type=str, required=True, help="path to yaml config")
+    p.add_argument("--opts", nargs="*", default=[], help="Override config, e.g. infer.model=xxx tta.enabled=true")
     return p.parse_args()
 
-CFG = parse_args()
+def load_cfg(args):
+    cfg = OmegaConf.load(args.config)
+    if args.opts:
+        cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(args.opts))
+    OmegaConf.resolve(cfg)
+    return cfg
+
+ARGS = parse_args()
+FULL_CFG = load_cfg(ARGS)
+
+CFG = FULL_CFG.infer          # inference 관련 설정
+TTA_CFG = getattr(FULL_CFG, "tta", None)
 
 
+SAVED_DIR = "checkpoints"
 
-
-
+#모델 진짜 checkpoint에 있는지 검사
+ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
+if not os.path.isfile(ckpt_path):
+    raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
 
 
@@ -72,8 +72,11 @@ CLASS2IND = {v: i for i, v in enumerate(CLASSES)}
 
 IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
-SAVED_DIR = "checkpoints"
-model = torch.load(os.path.join(SAVED_DIR, f"{CFG.model}.pth"))
+
+
+
+
+model = torch.load(ckpt_path)
 
 IMAGE_ROOT = "data/test/DCM"
 
@@ -115,7 +118,50 @@ def decode_rle_to_mask(rle, height, width):
     
     return img.reshape(height, width)
 
+def _print_tta_cfg(tta_cfg):
+    # No TTA config
+    if tta_cfg is None:
+        print("[TTA] Config not found -> TTA disabled")
+        return
 
+    # OmegaConf / dict 모두 대응
+    def _get(key, default=None):
+        if isinstance(tta_cfg, dict):
+            return tta_cfg.get(key, default)
+        return getattr(tta_cfg, key, default)
+
+    enabled = bool(_get("enabled", False))
+    if not enabled:
+        print("[TTA] disabled (tta.enabled=false)")
+        return
+
+    hflip = bool(_get("hflip", False))
+    vflip = bool(_get("vflip", False))
+    scales = _get("scales", None)
+    average = _get("average", "logits")
+
+    # scales 정리
+    if not scales:
+        scales_str = "base(input_size)"
+        n_scales = 1
+    else:
+        scales_str = str(list(scales))
+        n_scales = len(scales)
+
+    # 적용되는 변환 목록 만들기
+    transforms = ["identity"]
+    if hflip:
+        transforms.append("hflip")
+    if vflip:
+        transforms.append("vflip")
+
+    n_tta = n_scales * len(transforms)
+
+    print("[TTA] enabled")
+    print(f"      transforms: {', '.join(transforms)}")
+    print(f"      scales: {scales_str}")
+    print(f"      average: {average}")
+    print(f"      total forward passes per image: {n_tta} (= {n_scales} scales × {len(transforms)} transforms)")
 
 
 class XRayInferenceDataset(Dataset):
@@ -160,9 +206,9 @@ def test(model, data_loader, thr=0.5):
 
         for step, (images, image_names) in tqdm(enumerate(data_loader), total=len(data_loader)):
             images = images.cuda()    
-            outputs = model(images)['out']
+            outputs = predict_with_tta(model, images, TTA_CFG)
             
-            outputs = F.interpolate(outputs, size=(2048, 2048), mode="bilinear")
+            outputs = F.interpolate(outputs, size=(CFG.output_size, CFG.output_size), mode="bilinear")
             outputs = torch.sigmoid(outputs)
             outputs = (outputs > thr).detach().cpu().numpy()
             
@@ -176,15 +222,17 @@ def test(model, data_loader, thr=0.5):
     
 
 
-tf = A.Resize(512, 512)
+tf = A.Resize(CFG.input_size, CFG.input_size)
 
 test_dataset = XRayInferenceDataset(transforms=tf)
 
+_print_tta_cfg(TTA_CFG)
+
 test_loader = DataLoader(
     dataset=test_dataset, 
-    batch_size=2,
+    batch_size=CFG.batch_size,
     shuffle=False,
-    num_workers=2,
+    num_workers=CFG.num_workers,
     drop_last=False
 )
 
@@ -201,6 +249,6 @@ df = pd.DataFrame({
     "rle": rles,
 })
 
-df.to_csv("output.csv", index=False)
+df.to_csv(f"output_{FULL_CFG.model.name}.csv", index=False)
 
-print("Output.csv 생성완료")
+print(f"output_{FULL_CFG.model.name}.csv 생성완료")
