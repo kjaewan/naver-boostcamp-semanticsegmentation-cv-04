@@ -35,6 +35,7 @@ def parse_args():
     p.add_argument("--opts", nargs="*", default=[], help="Override config, e.g. infer.model=xxx tta.enabled=true")
     return p.parse_args()
 
+
 def load_cfg(args):
     cfg = OmegaConf.load(args.config)
     if args.opts:
@@ -236,7 +237,7 @@ test_loader = DataLoader(
     drop_last=False
 )
 
-rles, filename_and_class = test(model, test_loader)
+rles, filename_and_class = test(model, test_loader, thr = CFG.thr)
 
 
 classes, filename = zip(*[x.split("_") for x in filename_and_class])
