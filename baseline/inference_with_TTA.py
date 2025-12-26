@@ -43,21 +43,6 @@ def load_cfg(args):
     OmegaConf.resolve(cfg)
     return cfg
 
-ARGS = parse_args()
-FULL_CFG = load_cfg(ARGS)
-
-CFG = FULL_CFG.infer          # inference 관련 설정
-TTA_CFG = getattr(FULL_CFG, "tta", None)
-
-
-SAVED_DIR = "checkpoints"
-
-#모델 진짜 checkpoint에 있는지 검사
-ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
-if not os.path.isfile(ckpt_path):
-    raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-
-
 
 
 CLASSES = [
@@ -72,23 +57,6 @@ CLASSES = [
 CLASS2IND = {v: i for i, v in enumerate(CLASSES)}
 
 IND2CLASS = {v: k for k, v in CLASS2IND.items()}
-
-
-
-
-
-model = torch.load(ckpt_path)
-
-IMAGE_ROOT = "data/test/DCM"
-
-pngs = {
-    os.path.relpath(os.path.join(root, fname), start=IMAGE_ROOT)
-    for root, _dirs, files in os.walk(IMAGE_ROOT)
-    for fname in files
-    if os.path.splitext(fname)[1].lower() == ".png"
-}
-
-print(f"Test이미지 개수: {len(pngs)}")
 
 
 # mask map으로 나오는 인퍼런스 결과를 RLE로 인코딩 합니다.
@@ -223,33 +191,72 @@ def test(model, data_loader, thr=0.5):
     
 
 
-tf = A.Resize(CFG.input_size, CFG.input_size)
+def main():
+    ARGS = parse_args()
+    FULL_CFG = load_cfg(ARGS)
 
-test_dataset = XRayInferenceDataset(transforms=tf)
-
-_print_tta_cfg(TTA_CFG)
-
-test_loader = DataLoader(
-    dataset=test_dataset, 
-    batch_size=CFG.batch_size,
-    shuffle=False,
-    num_workers=CFG.num_workers,
-    drop_last=False
-)
-
-rles, filename_and_class = test(model, test_loader, thr = CFG.thr)
+    CFG = FULL_CFG.infer          # inference 관련 설정
+    TTA_CFG = getattr(FULL_CFG, "tta", None)
 
 
-classes, filename = zip(*[x.split("_") for x in filename_and_class])
+    SAVED_DIR = "checkpoints"
 
-image_name = [os.path.basename(f) for f in filename]
+    #모델 진짜 checkpoint에 있는지 검사
+    ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
+    if not os.path.isfile(ckpt_path):
+        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+    
 
-df = pd.DataFrame({
-    "image_name": image_name,
-    "class": classes,
-    "rle": rles,
-})
+    model = torch.load(ckpt_path)
 
-df.to_csv(f"output_{FULL_CFG.model.name}.csv", index=False)
+    IMAGE_ROOT = FULL_CFG.data.image_root
 
-print(f"output_{FULL_CFG.model.name}.csv 생성완료")
+    pngs = {
+        os.path.relpath(os.path.join(root, fname), start=IMAGE_ROOT)
+        for root, _dirs, files in os.walk(IMAGE_ROOT)
+        for fname in files
+        if os.path.splitext(fname)[1].lower() == ".png"
+    }
+
+    print(f"Test이미지 개수: {len(pngs)}")
+
+
+
+
+
+
+    tf = A.Resize(CFG.input_size, CFG.input_size)
+
+    test_dataset = XRayInferenceDataset(transforms=tf)
+
+    _print_tta_cfg(TTA_CFG)
+
+    test_loader = DataLoader(
+        dataset=test_dataset, 
+        batch_size=CFG.batch_size,
+        shuffle=False,
+        num_workers=CFG.num_workers,
+        drop_last=False
+    )
+
+    rles, filename_and_class = test(model, test_loader, thr = CFG.thr)
+
+
+    classes, filename = zip(*[x.split("_") for x in filename_and_class])
+
+    image_name = [os.path.basename(f) for f in filename]
+
+    df = pd.DataFrame({
+        "image_name": image_name,
+        "class": classes,
+        "rle": rles,
+    })
+
+    df.to_csv(f"output_{FULL_CFG.model.name}.csv", index=False)
+
+    print(f"output_{FULL_CFG.model.name}.csv 생성완료")
+
+
+
+if __name__ == "__main__":
+    main()

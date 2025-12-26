@@ -84,8 +84,8 @@ SAVED_DIR = "checkpoints"
 if not os.path.exists(SAVED_DIR):                                                           
     os.makedirs(SAVED_DIR)
 
-IMAGE_ROOT = "./data/train/DCM"
-LABEL_ROOT = "./data/train/outputs_json"
+IMAGE_ROOT = CFG.data.image_root
+LABEL_ROOT = CFG.data.label_root
 
 CLASSES = [
     'finger-1', 'finger-2', 'finger-3', 'finger-4', 'finger-5',
@@ -100,31 +100,6 @@ CLASS2IND = {v: i for i, v in enumerate(CLASSES)}
 
 IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
-
-
-
-
-#CSV파일 불러오기.
-print("\n##############################")
-print("CSV파일을 불러옵니다\n\n")
-print(f"파일 위치: {CFG.data.split_dir}/split_fold{CFG.data.fold}.csv")
-split_csv = os.path.join(CFG.data.split_dir, f"split_fold{CFG.data.fold}.csv")
-
-split_df = pd.read_csv(split_csv)
-
-train_df = split_df[split_df["split"] == "train"].reset_index(drop=True)
-valid_df = split_df[split_df["split"] == "valid"].reset_index(drop=True)
-
-train_images = train_df["image_rel"].tolist()
-train_labels = train_df["label_rel"].tolist()
-
-valid_images = valid_df["image_rel"].tolist()
-valid_labels = valid_df["label_rel"].tolist()
-
-print("\n불러오기 예시")
-print(f"[Fold {CFG.data.fold}] train={len(train_images)} valid={len(valid_images)}")
-print("[Train] first:", train_images[0], "|", train_labels[0])
-print("[Valid] first:", valid_images[0], "|", valid_labels[0])
 
 
 
@@ -210,78 +185,6 @@ class XRayDataset(Dataset):
 
 
 
-
-print("\n##############################")
-print("Dataset을 만듭니다.\n\n")
-train_dataset = XRayDataset(
-    filenames=train_images,
-    labelnames=train_labels,
-    is_train=True,
-    transforms=tf,   # train augmentation
-)
-
-valid_dataset = XRayDataset(
-    filenames=valid_images,
-    labelnames=valid_labels,
-    is_train=False,
-    transforms=tf,   # valid는 img에 대해서만
-)
-
-# -------------------------
-# Dataset sanity check
-# -------------------------
-print(f"\ntrain_dataset length: {len(train_dataset)}")
-print(f"valid_dataset length: {len(valid_dataset)}")
-
-N = 10
-
-print("\n[Train] first few filenames/labelnames:")
-for i in range(min(N, len(train_dataset))):
-    print(f"{i:02d} | img: {train_dataset.filenames[i]} | json: {train_dataset.labelnames[i]}")
-
-print("\n[Valid] first few filenames/labelnames:")
-for i in range(min(N, len(valid_dataset))):
-    print(f"{i:02d} | img: {valid_dataset.filenames[i]} | json: {valid_dataset.labelnames[i]}")
-
-
-
-# (추가) 파일 단위 겹침 검사
-train_files = set(train_dataset.filenames)
-valid_files = set(valid_dataset.filenames)
-overlap_files = train_files & valid_files
-print(f"\nOverlap check (image filenames): {len(overlap_files)}")
-if overlap_files:
-    print("Overlap examples:", list(overlap_files)[:10])
-
-
-
-# (추가) 그룹(폴더) 단위 겹침 검사: 사람 단위 분리가 진짜 됐는지 확인
-train_groups = {os.path.dirname(f) for f in train_dataset.filenames}
-valid_groups = {os.path.dirname(f) for f in valid_dataset.filenames}
-overlap_groups = train_groups & valid_groups
-print(f"Overlap check (groups/dirname): {len(overlap_groups)}")
-if overlap_groups:
-    print("Overlap group examples:", list(overlap_groups)[:10])
-
-
-
-#Dataloader 생성.
-train_loader = DataLoader(
-    dataset=train_dataset, 
-    batch_size=BATCH_SIZE,
-    shuffle=True,
-    num_workers=4,
-    drop_last=True,
-)
-
-# 주의: validation data는 이미지 크기가 크기 때문에 `num_wokers`는 커지면 메모리 에러가 발생할 수 있습니다.
-valid_loader = DataLoader(
-    dataset=valid_dataset, 
-    batch_size=4,
-    shuffle=False,
-    num_workers=0,
-    drop_last=False
-)
 
 def dice_coef(y_true, y_pred):
     y_true_f = y_true.flatten(2)
@@ -411,52 +314,153 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler):
 
 
 
+def main():
+    #CSV파일 불러오기.
+    print("\n##############################")
+    print("CSV파일을 불러옵니다\n\n")
+    print(f"파일 위치: {CFG.data.split_dir}/split_fold{CFG.data.fold}.csv")
+    split_csv = os.path.join(CFG.data.split_dir, f"split_fold{CFG.data.fold}.csv")
 
-model = load_model(
+    split_df = pd.read_csv(split_csv)
+
+    train_df = split_df[split_df["split"] == "train"].reset_index(drop=True)
+    valid_df = split_df[split_df["split"] == "valid"].reset_index(drop=True)
+
+    train_images = train_df["image_rel"].tolist()
+    train_labels = train_df["label_rel"].tolist()
+
+    valid_images = valid_df["image_rel"].tolist()
+    valid_labels = valid_df["label_rel"].tolist()
+
+    print("\n불러오기 예시")
+    print(f"[Fold {CFG.data.fold}] train={len(train_images)} valid={len(valid_images)}")
+    print("[Train] first:", train_images[0], "|", train_labels[0])
+    print("[Valid] first:", valid_images[0], "|", valid_labels[0])
+
+
+
+
+    print("\n##############################")
+    print("Dataset을 만듭니다.\n\n")
+    train_dataset = XRayDataset(
+        filenames=train_images,
+        labelnames=train_labels,
+        is_train=True,
+        transforms=tf,   # train augmentation
+    )
+
+    valid_dataset = XRayDataset(
+        filenames=valid_images,
+        labelnames=valid_labels,
+        is_train=False,
+        transforms=tf,   # valid는 img에 대해서만
+    )
+
+    # -------------------------
+    # Dataset sanity check
+    # -------------------------
+    print(f"\ntrain_dataset length: {len(train_dataset)}")
+    print(f"valid_dataset length: {len(valid_dataset)}")
+
+    N = 10
+
+    print("\n[Train] first few filenames/labelnames:")
+    for i in range(min(N, len(train_dataset))):
+        print(f"{i:02d} | img: {train_dataset.filenames[i]} | json: {train_dataset.labelnames[i]}")
+
+    print("\n[Valid] first few filenames/labelnames:")
+    for i in range(min(N, len(valid_dataset))):
+        print(f"{i:02d} | img: {valid_dataset.filenames[i]} | json: {valid_dataset.labelnames[i]}")
+
+
+
+    # (추가) 파일 단위 겹침 검사
+    train_files = set(train_dataset.filenames)
+    valid_files = set(valid_dataset.filenames)
+    overlap_files = train_files & valid_files
+    print(f"\nOverlap check (image filenames): {len(overlap_files)}")
+    if overlap_files:
+        print("Overlap examples:", list(overlap_files)[:10])
+
+
+
+    # (추가) 그룹(폴더) 단위 겹침 검사: 사람 단위 분리가 진짜 됐는지 확인
+    train_groups = {os.path.dirname(f) for f in train_dataset.filenames}
+    valid_groups = {os.path.dirname(f) for f in valid_dataset.filenames}
+    overlap_groups = train_groups & valid_groups
+    print(f"Overlap check (groups/dirname): {len(overlap_groups)}")
+    if overlap_groups:
+        print("Overlap group examples:", list(overlap_groups)[:10])
+
+
+
+    #Dataloader 생성.
+    train_loader = DataLoader(
+        dataset=train_dataset, 
+        batch_size=BATCH_SIZE,
+        shuffle=True,
+        num_workers=4,
+        drop_last=True,
+    )
+
+    # 주의: validation data는 이미지 크기가 크기 때문에 `num_wokers`는 커지면 메모리 에러가 발생할 수 있습니다.
+    valid_loader = DataLoader(
+        dataset=valid_dataset, 
+        batch_size=4,
+        shuffle=False,
+        num_workers=0,
+        drop_last=False
+    )
+
+    model = load_model(
         model_name=CFG.model.name,
         num_classes=len(CLASSES),
         pretrained=CFG.model.pretrained,
     )
 
+    # Loss function을 정의합니다.
+    criterion = L.build_criterion(loss_name = CFG.loss.name, 
+                                pos_weight = CFG.loss.pos_weight,
+                                focal_alpha = CFG.loss.focal_alpha,
+                                focal_gamma = CFG.loss.focal_gamma,
+                                mix_weight = CFG.loss.mix_weight,)
 
-# Loss function을 정의합니다.
-criterion = L.build_criterion(loss_name = CFG.loss.name, 
-                              pos_weight = CFG.loss.pos_weight,
-                              focal_alpha = CFG.loss.focal_alpha,
-                              focal_gamma = CFG.loss.focal_gamma,
-                              mix_weight = CFG.loss.mix_weight,)
+    # Optimizer를 정의합니다.
+    optimizer = Opt.build_optimizer(
+            opt_name=CFG.optimizer.name,
+            params=model.parameters(),
+            lr=LR,
+            weight_decay=CFG.optimizer.weight_decay,
+            momentum=CFG.optimizer.momentum,
+        )
 
-# Optimizer를 정의합니다.
-optimizer = Opt.build_optimizer(
-        opt_name=CFG.optimizer.name,
-        params=model.parameters(),
-        lr=LR,
-        weight_decay=CFG.optimizer.weight_decay,
-        momentum=CFG.optimizer.momentum,
+    steps_per_epoch = len(train_loader)
+
+    #Scheduler을 정의
+    scheduler = Sch.build_scheduler(
+        sched_name=CFG.scheduler.name,
+        optimizer=optimizer,
+        epochs=NUM_EPOCHS,
+        steps_per_epoch=steps_per_epoch,
+        gamma=CFG.scheduler.gamma,
+        step_size=CFG.scheduler.step_size,
+        milestones=CFG.scheduler.milestones,
+        min_lr=CFG.scheduler.min_lr,
+        t_max=CFG.scheduler.t_max,
+        t0=CFG.scheduler.t0,
+        t_mult=CFG.scheduler.t_mult,
+        max_lr=CFG.scheduler.max_lr,
+        pct_start=CFG.scheduler.pct_start,
+        div_factor=CFG.scheduler.div_factor,
+        final_div_factor=CFG.scheduler.final_div_factor,
+        patience=CFG.scheduler.patience,
+        factor=CFG.scheduler.factor,
+        mode=CFG.scheduler.plateau_mode,
     )
 
-steps_per_epoch = len(train_loader)
+    train(model, train_loader, valid_loader, criterion, optimizer, scheduler)
 
-#Scheduler을 정의
-scheduler = Sch.build_scheduler(
-    sched_name=CFG.scheduler.name,
-    optimizer=optimizer,
-    epochs=NUM_EPOCHS,
-    steps_per_epoch=steps_per_epoch,
-    gamma=CFG.scheduler.gamma,
-    step_size=CFG.scheduler.step_size,
-    milestones=CFG.scheduler.milestones,
-    min_lr=CFG.scheduler.min_lr,
-    t_max=CFG.scheduler.t_max,
-    t0=CFG.scheduler.t0,
-    t_mult=CFG.scheduler.t_mult,
-    max_lr=CFG.scheduler.max_lr,
-    pct_start=CFG.scheduler.pct_start,
-    div_factor=CFG.scheduler.div_factor,
-    final_div_factor=CFG.scheduler.final_div_factor,
-    patience=CFG.scheduler.patience,
-    factor=CFG.scheduler.factor,
-    mode=CFG.scheduler.plateau_mode,
-)
 
-train(model, train_loader, valid_loader, criterion, optimizer, scheduler)
+
+if __name__ == "__main__":
+    main()
