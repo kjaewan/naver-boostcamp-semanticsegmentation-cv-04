@@ -43,6 +43,31 @@ def load_cfg(args):
     OmegaConf.resolve(cfg)
     return cfg
 
+ARGS = parse_args()
+FULL_CFG = load_cfg(ARGS)
+
+CFG = FULL_CFG.infer          # inference 관련 설정
+TTA_CFG = getattr(FULL_CFG, "tta", None)
+
+
+SAVED_DIR = "checkpoints"
+
+#모델 진짜 checkpoint에 있는지 검사
+ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
+if not os.path.isfile(ckpt_path):
+    raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+
+
+model = torch.load(ckpt_path)
+
+IMAGE_ROOT = FULL_CFG.data.image_root
+
+pngs = {
+    os.path.relpath(os.path.join(root, fname), start=IMAGE_ROOT)
+    for root, _dirs, files in os.walk(IMAGE_ROOT)
+    for fname in files
+    if os.path.splitext(fname)[1].lower() == ".png"
+}
 
 
 CLASSES = [
@@ -192,38 +217,7 @@ def test(model, data_loader, thr=0.5):
 
 
 def main():
-    ARGS = parse_args()
-    FULL_CFG = load_cfg(ARGS)
-
-    CFG = FULL_CFG.infer          # inference 관련 설정
-    TTA_CFG = getattr(FULL_CFG, "tta", None)
-
-
-    SAVED_DIR = "checkpoints"
-
-    #모델 진짜 checkpoint에 있는지 검사
-    ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
-    if not os.path.isfile(ckpt_path):
-        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-    
-
-    model = torch.load(ckpt_path)
-
-    IMAGE_ROOT = FULL_CFG.data.image_root
-
-    pngs = {
-        os.path.relpath(os.path.join(root, fname), start=IMAGE_ROOT)
-        for root, _dirs, files in os.walk(IMAGE_ROOT)
-        for fname in files
-        if os.path.splitext(fname)[1].lower() == ".png"
-    }
-
     print(f"Test이미지 개수: {len(pngs)}")
-
-
-
-
-
 
     tf = A.Resize(CFG.input_size, CFG.input_size)
 
