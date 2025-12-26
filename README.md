@@ -55,6 +55,7 @@ pip install -r requirements.txt
 ### 2) 실행 단계
 
 > **주의:** 하나의 실험 내의 모든 절차는 동일한 `.yaml` 파일을 사용해야 합니다.
+> **주의:** 반드시 프로젝트 최상위 루트 폴더에서 명령어를 입력해야 합니다.
 
 #### a. 모델 학습 시작
 
@@ -110,11 +111,3 @@ python -m utils.calc_metric_with_CSV --config experiments/exp.yaml
 
 ```
 
----
-
-### 💡 작성 팁
-1.  **경로 유지:** `-m baseline.train` 처럼 `python -m` 패키지 실행 방식을 사용하셨으므로, 반드시 프로젝트 최상위 루트 폴더에서 명령어를 입력해야 합니다.
-2.  **gitignore:** `checkpoints/`나 `data/` 내부의 큰 파일들이 Git에 올라가지 않도록 `.gitignore` 설정을 확인해 주세요.
-3.  **수정 사항:** 위 박스 내용 중 `Hand Bone Segmentation Project` 부분만 실제 프로젝트 명으로 살짝 수정해서 사용하시면 됩니다!
-
-```
