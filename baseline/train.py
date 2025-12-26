@@ -68,24 +68,6 @@ def load_cfg(args):
     OmegaConf.resolve(cfg)
     return cfg
 
-ARGS = parse_args()
-CFG = load_cfg(ARGS)
-
-#Augmentation
-tf = Aug.build_transforms(CFG.aug.name)
-
-BATCH_SIZE = CFG.train.batch_size
-LR = CFG.optimizer.lr
-NUM_EPOCHS = CFG.train.epochs
-VAL_EVERY = CFG.train.val_every
-
-SAVED_DIR = "checkpoints"
-
-if not os.path.exists(SAVED_DIR):                                                           
-    os.makedirs(SAVED_DIR)
-
-IMAGE_ROOT = CFG.data.image_root
-LABEL_ROOT = CFG.data.label_root
 
 CLASSES = [
     'finger-1', 'finger-2', 'finger-3', 'finger-4', 'finger-5',
@@ -103,9 +85,13 @@ IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
 
 
+
+
+
 #Dataset만들기
 class XRayDataset(Dataset):
-    def __init__(self, filenames, labelnames, is_train=True, transforms=None):
+    def __init__(self, filenames, labelnames, image_root, label_root, 
+                 is_train=True, transforms=None):
         """
         filenames: list of relative image paths (e.g., 'ID004/image1661....png')
         labelnames: list of relative json paths  (e.g., 'ID004/image1661....json')
@@ -118,6 +104,8 @@ class XRayDataset(Dataset):
 
         self.filenames = list(filenames)
         self.labelnames = list(labelnames)
+        self.image_root = image_root
+        self.label_root = label_root
         self.is_train = is_train
         self.transforms = transforms
 
@@ -127,7 +115,7 @@ class XRayDataset(Dataset):
     def __getitem__(self, idx):
         # 1) Load image
         image_rel = self.filenames[idx]
-        image_path = os.path.join(IMAGE_ROOT, image_rel)
+        image_path = os.path.join(self.image_root, image_rel)
 
         image = cv2.imread(image_path, cv2.IMREAD_COLOR)
         if image is None:
@@ -137,7 +125,7 @@ class XRayDataset(Dataset):
 
         # 2) Build multi-channel mask from json polygons
         label_rel = self.labelnames[idx]
-        label_path = os.path.join(LABEL_ROOT, label_rel)
+        label_path = os.path.join(self.label_root, label_rel)
 
         h, w = image.shape[:2]
         mask = np.zeros((h, w, len(CLASSES)), dtype=np.uint8)
@@ -184,8 +172,6 @@ class XRayDataset(Dataset):
         return image, mask
 
 
-
-
 def dice_coef(y_true, y_pred):
     y_true_f = y_true.flatten(2)
     y_pred_f = y_pred.flatten(2)
@@ -202,8 +188,8 @@ def load_model(model_name: str, num_classes: int, pretrained: bool):
     return module.build_model(num_classes=num_classes, pretrained=pretrained)
 
 
-def save_model(model, file_name):
-    output_path = os.path.join(SAVED_DIR, file_name)
+def save_model(model, file_name, save_dir):
+    output_path = os.path.join(save_dir, file_name)
     torch.save(model, output_path)
 
 
@@ -255,14 +241,15 @@ def validation(epoch, model, data_loader, criterion, thr=0.5):
     return avg_dice
 
 
-def train(model, data_loader, val_loader, criterion, optimizer, scheduler):
+def train(model, model_name, data_loader, val_loader, criterion, optimizer, scheduler,
+          scheduler_name, num_epoch, val_every, saved_dir,):
     print(f'Start training..')
     
     n_class = len(CLASSES)
     best_dice = 0.
     model = model.cuda()
     
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(num_epoch):
         model.train()
         
         for step, (images, masks) in enumerate(data_loader):            
@@ -279,7 +266,7 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler):
             optimizer.step()
 
             # onecycle: step per iteration
-            if scheduler is not None and CFG.scheduler.name == "onecycle":
+            if scheduler is not None and scheduler_name == "onecycle":
                 scheduler.step()
 
             
@@ -287,34 +274,54 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler):
             if (step + 1) % 25 == 0:
                 print(
                     f'{datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")} | '
-                    f'Epoch [{epoch+1}/{NUM_EPOCHS}], '
-                    f'Step [{step+1}/{len(train_loader)}], '
+                    f'Epoch [{epoch+1}/{num_epoch}], '
+                    f'Step [{step+1}/{len(data_loader)}], '
                     f'Loss: {round(loss.item(),4)}'
                 )
         
         # epoch-based schedulers
-        if scheduler is not None and CFG.scheduler.name not in ["plateau", "onecycle"]:
+        if scheduler is not None and scheduler_name not in ["plateau", "onecycle"]:
             scheduler.step()
 
 
 
         # validation 주기에 따라 loss를 출력하고 best model을 저장합니다.
-        if (epoch + 1) % VAL_EVERY == 0:
+        if (epoch + 1) % val_every == 0:
             dice = validation(epoch + 1, model, val_loader, criterion)
             
             # plateau scheduler needs metric
-            if scheduler is not None and CFG.scheduler.name == "plateau":
+            if scheduler is not None and scheduler_name == "plateau":
                 scheduler.step(dice)
 
             if best_dice < dice:
                 print(f"Best performance at epoch: {epoch + 1}, {best_dice:.4f} -> {dice:.4f}")
-                print(f"Save model in {SAVED_DIR}")
+                print(f"Save model in {saved_dir}")
                 best_dice = dice
-                save_model(model, file_name = f"{CFG.model.name}.pth")
+                save_model(model, file_name = f"{model_name}.pth", save_dir=saved_dir)
 
 
 
 def main():
+    ARGS = parse_args()
+    CFG = load_cfg(ARGS)
+
+    #Augmentation
+    tf = Aug.build_transforms(CFG.aug.name)
+
+    BATCH_SIZE = CFG.train.batch_size
+    LR = CFG.optimizer.lr
+    NUM_EPOCHS = CFG.train.epochs
+    VAL_EVERY = CFG.train.val_every
+
+    SAVED_DIR = "checkpoints"
+
+    if not os.path.exists(SAVED_DIR):                                                           
+        os.makedirs(SAVED_DIR)
+
+    IMAGE_ROOT = CFG.data.image_root
+    LABEL_ROOT = CFG.data.label_root
+
+    
     #CSV파일 불러오기.
     print("\n##############################")
     print("CSV파일을 불러옵니다\n\n")
@@ -337,14 +344,14 @@ def main():
     print("[Train] first:", train_images[0], "|", train_labels[0])
     print("[Valid] first:", valid_images[0], "|", valid_labels[0])
 
-
-
-
+    
     print("\n##############################")
     print("Dataset을 만듭니다.\n\n")
     train_dataset = XRayDataset(
         filenames=train_images,
         labelnames=train_labels,
+        image_root=IMAGE_ROOT,
+        label_root=LABEL_ROOT,
         is_train=True,
         transforms=tf,   # train augmentation
     )
@@ -352,6 +359,8 @@ def main():
     valid_dataset = XRayDataset(
         filenames=valid_images,
         labelnames=valid_labels,
+        image_root=IMAGE_ROOT,
+        label_root=LABEL_ROOT,
         is_train=False,
         transforms=tf,   # valid는 img에 대해서만
     )
@@ -393,7 +402,6 @@ def main():
         print("Overlap group examples:", list(overlap_groups)[:10])
 
 
-
     #Dataloader 생성.
     train_loader = DataLoader(
         dataset=train_dataset, 
@@ -411,6 +419,7 @@ def main():
         num_workers=0,
         drop_last=False
     )
+
 
     model = load_model(
         model_name=CFG.model.name,
@@ -458,7 +467,8 @@ def main():
         mode=CFG.scheduler.plateau_mode,
     )
 
-    train(model, train_loader, valid_loader, criterion, optimizer, scheduler)
+    train(model, CFG.model.name, train_loader, valid_loader, criterion, optimizer, scheduler,
+          CFG.scheduler.name, NUM_EPOCHS, VAL_EVERY, SAVED_DIR)
 
 
 
