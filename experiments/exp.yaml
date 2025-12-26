@@ -2,6 +2,8 @@
 data:
   fold: 0 #몇번 폴드를 사용할 것인지
   split_dir: ./data/splits
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
 
 loss:
   name: bce
