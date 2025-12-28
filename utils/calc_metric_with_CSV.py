@@ -203,7 +203,7 @@ def main():
     worst_class_k = int(args.worst_class_k)
 
     split_name = "valid"
-    model_name = str(full_cfg.model.name)
+    model_name = str(full_cfg.exp.name)
     pred_csv = f"val_output_{model_name}_fold{fold}.csv"
 
     if not os.path.isfile(pred_csv):

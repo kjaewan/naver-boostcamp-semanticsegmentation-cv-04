@@ -33,6 +33,8 @@ import utils.make_split_dataset as MkSpData
 import utils.loss as L
 import utils.optimizer as Opt
 import utils.scheduler as Sch
+import utils.preprocessing as Pre
+
 
 RANDOM_SEED = 21
 torch.manual_seed(RANDOM_SEED)
@@ -241,8 +243,8 @@ def validation(epoch, model, data_loader, criterion, thr=0.5):
     return avg_dice
 
 
-def train(model, model_name, data_loader, val_loader, criterion, optimizer, scheduler,
-          scheduler_name, num_epoch, val_every, saved_dir,):
+def train(model, data_loader, val_loader, criterion, optimizer, scheduler,
+          scheduler_name, num_epoch, val_every, saved_dir, exp_name,):
     print(f'Start training..')
     
     n_class = len(CLASSES)
@@ -297,7 +299,7 @@ def train(model, model_name, data_loader, val_loader, criterion, optimizer, sche
                 print(f"Best performance at epoch: {epoch + 1}, {best_dice:.4f} -> {dice:.4f}")
                 print(f"Save model in {saved_dir}")
                 best_dice = dice
-                save_model(model, file_name = f"{model_name}.pth", save_dir=saved_dir)
+                save_model(model, file_name = f"{exp_name}.pth", save_dir=saved_dir)
 
 
 
@@ -305,13 +307,24 @@ def main():
     ARGS = parse_args()
     CFG = load_cfg(ARGS)
 
+    #preprocessing
+    pre_tf = Pre.build_preprocess(
+        name=CFG.preprocess.name,
+        input_size=int(CFG.infer.input_size),
+    )
+
     #Augmentation
-    tf = Aug.build_transforms(CFG.aug.name)
+    aug_tf = Aug.build_transforms(CFG.aug.name)
+
+    tf = A.Compose(pre_tf.transforms + aug_tf.transforms)
+
+
 
     BATCH_SIZE = CFG.train.batch_size
     LR = CFG.optimizer.lr
     NUM_EPOCHS = CFG.train.epochs
     VAL_EVERY = CFG.train.val_every
+    EXP_NAME = CFG.exp.name
 
     SAVED_DIR = "checkpoints"
 
@@ -362,7 +375,7 @@ def main():
         image_root=IMAGE_ROOT,
         label_root=LABEL_ROOT,
         is_train=False,
-        transforms=tf,   # valid는 img에 대해서만
+        transforms=pre_tf,   # valid는 img에 대해서만
     )
 
     # -------------------------
@@ -467,8 +480,8 @@ def main():
         mode=CFG.scheduler.plateau_mode,
     )
 
-    train(model, CFG.model.name, train_loader, valid_loader, criterion, optimizer, scheduler,
-          CFG.scheduler.name, NUM_EPOCHS, VAL_EVERY, SAVED_DIR)
+    train(model, train_loader, valid_loader, criterion, optimizer, scheduler,
+          CFG.scheduler.name, NUM_EPOCHS, VAL_EVERY, SAVED_DIR, EXP_NAME,)
 
 
 

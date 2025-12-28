@@ -28,6 +28,7 @@ from torchvision import models
 import argparse
 from omegaconf import OmegaConf
 from utils.TTA import predict_with_tta
+import utils.preprocessing as Pre
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -53,7 +54,7 @@ TTA_CFG = getattr(FULL_CFG, "tta", None)
 SAVED_DIR = "checkpoints"
 
 #모델 진짜 checkpoint에 있는지 검사
-ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.model.name}.pth")
+ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.exp.name}.pth")
 if not os.path.isfile(ckpt_path):
     raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
@@ -219,9 +220,14 @@ def test(model, data_loader, thr=0.5):
 def main():
     print(f"Test이미지 개수: {len(pngs)}")
 
-    tf = A.Resize(CFG.input_size, CFG.input_size)
+    pre_tf = Pre.build_preprocess(
+        name=FULL_CFG.preprocess.name,
+        input_size=int(FULL_CFG.infer.input_size),
+    )
 
-    test_dataset = XRayInferenceDataset(transforms=tf)
+    #여기서는 전처리만
+    #TTA는 test()의 predict_with_tta()을 통해 진행
+    test_dataset = XRayInferenceDataset(transforms=pre_tf)
 
     _print_tta_cfg(TTA_CFG)
 
@@ -246,9 +252,9 @@ def main():
         "rle": rles,
     })
 
-    df.to_csv(f"output_{FULL_CFG.model.name}.csv", index=False)
+    df.to_csv(f"output_{FULL_CFG.exp.name}.csv", index=False)
 
-    print(f"output_{FULL_CFG.model.name}.csv 생성완료")
+    print(f"output_{FULL_CFG.exp.name}.csv 생성완료")
 
 
 

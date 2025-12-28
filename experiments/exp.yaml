@@ -1,4 +1,7 @@
 #train.py 관련
+exp:
+  name: fcn_resnet50_base
+
 data:
   fold: 0 #몇번 폴드를 사용할 것인지
   split_dir: ./data/splits
@@ -15,8 +18,12 @@ loss:
 optimizer:
   name: adam
   lr: 1e-4
-  weight_decay: 1e-4
+  weight_decay: 1e-6
   momentum: 0.9 #SGD용
+
+#전처리는 train/test 공통으로 적용
+preprocess:
+  name: resize
 
 aug:
   name: base
@@ -52,8 +59,9 @@ model:
   pretrained: true
 
 
-
 #inference.py 관련
+#아래 등장하는 해상도는 train,inference 모두 공통으로 들어감
+
 infer:
   batch_size: 2
   num_workers: 2

@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
 from omegaconf import OmegaConf
+import utils.preprocessing as Pre
 
 
 # -----------------------------
@@ -226,7 +227,7 @@ def main():
     image_root = "data/train/DCM"
 
     # Checkpoint
-    ckpt_path = os.path.join("checkpoints", f"{FULL_CFG.model.name}.pth")
+    ckpt_path = os.path.join("checkpoints", f"{FULL_CFG.exp.name}.pth")
     if not os.path.isfile(ckpt_path):
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
@@ -238,8 +239,13 @@ def main():
     val_files = load_val_list_from_split_dir(split_dir, fold)
 
     # Build dataset/loader
-    tf = A.Resize(input_size, input_size) #validation은 model의 inputsize로 resize만 수행.
-    ds = XRayValInferenceDataset(image_root=image_root, filenames=val_files, transforms=tf)
+    pre_tf = Pre.build_preprocess(
+        name=FULL_CFG.preprocess.name,
+        input_size=input_size,
+    )
+
+
+    ds = XRayValInferenceDataset(image_root=image_root, filenames=val_files, transforms=pre_tf)
 
     loader = DataLoader(
         dataset=ds,
@@ -254,7 +260,7 @@ def main():
     model = load_model_from_ckpt(ckpt_path, device).cuda()
     df = infer_to_csv(model, loader, output_size=output_size, thr=thr)
 
-    out_path = f"val_output_{FULL_CFG.model.name}_fold{fold}.csv"
+    out_path = f"val_output_{FULL_CFG.exp.name}_fold{fold}.csv"
     df.to_csv(out_path, index=False)
     print(f"[DONE] {out_path} 생성완료")
 
