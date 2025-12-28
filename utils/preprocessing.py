@@ -39,14 +39,14 @@ def build_preprocess(name: str, input_size: int, border: int = 80):
 
     if name == "border_mask_resize":
         return A.Compose([
-            A.Lambda(image=lambda x: _mask_border(x, border=border)),
+            A.Lambda(image=lambda x, **kwargs: _mask_border(x, border=border)),
             A.Resize(input_size, input_size),
         ])
 
     if name == "clahe_border_mask_resize":
         return A.Compose([
             A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
-            A.Lambda(image=lambda x: _mask_border(x, border=border)),
+            A.Lambda(image=lambda x, **kwargs: _mask_border(x, border=border)),
             A.Resize(input_size, input_size),
         ])
     

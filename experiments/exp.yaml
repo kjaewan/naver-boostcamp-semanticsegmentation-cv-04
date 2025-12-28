@@ -1,6 +1,19 @@
 #train.py 관련
 exp:
   name: fcn_resnet50_base
+  wandb:
+    enabled: true
+    project: cv_domain_project2
+    entity: NBC_CV04          # 팀/개인 entity 있으면 넣고, 없으면 null
+    tags: ["baseline"]
+    notes: ""
+    mode: online          # online / offline / disabled
+    log_every: 10         # step 로그 주기
+    watch: false          # true면 wandb.watch 켬(느려질 수 있음)
+    watch_log_freq: 100
+    log_ckpt: false        # best ckpt 저장시 wandb에 파일 업로드(save)
+
+
 
 data:
   fold: 0 #몇번 폴드를 사용할 것인지

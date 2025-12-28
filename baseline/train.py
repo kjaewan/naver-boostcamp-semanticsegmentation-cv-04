@@ -34,7 +34,7 @@ import utils.loss as L
 import utils.optimizer as Opt
 import utils.scheduler as Sch
 import utils.preprocessing as Pre
-
+import wandb
 
 RANDOM_SEED = 21
 torch.manual_seed(RANDOM_SEED)
@@ -44,6 +44,7 @@ torch.backends.cudnn.deterministic = True
 torch.backends.cudnn.benchmark = False
 np.random.seed(RANDOM_SEED)
 random.seed(RANDOM_SEED)
+
 
 
 def parse_args():
@@ -86,6 +87,47 @@ IND2CLASS = {v: k for k, v in CLASS2IND.items()}
 
 
 
+def maybe_init_wandb(cfg, args):
+    """
+    Initialize wandb from cfg.exp.wandb (optional).
+    Returns (run, log_every).
+    """
+    wb = getattr(cfg.exp, "wandb", None)
+    if wb is None:
+        return None, 25
+
+    enabled = bool(getattr(wb, "enabled", False))
+    if (not enabled) or (wandb is None):
+        return None, int(getattr(wb, "log_every", 25))
+
+    mode = str(getattr(wb, "mode", "online"))
+    project = str(getattr(wb, "project", "default"))
+    entity = getattr(wb, "entity", None)
+    tags = list(getattr(wb, "tags", [])) if getattr(wb, "tags", None) is not None else None
+    notes = str(getattr(wb, "notes", ""))
+
+    cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+
+    run = wandb.init(
+        project=project,
+        entity=entity,
+        name=str(cfg.exp.name),
+        config=cfg_dict,
+        tags=tags,
+        notes=notes,
+        mode=mode,
+    )
+
+    # Helpful metadata
+    try:
+        run.config.update({"config_path": str(args.config)}, allow_val_change=True)
+        if args.opts:
+            run.config.update({"cli_overrides": list(args.opts)}, allow_val_change=True)
+    except Exception:
+        pass
+
+    log_every = int(getattr(wb, "log_every", 25))
+    return run, log_every
 
 
 
@@ -195,7 +237,7 @@ def save_model(model, file_name, save_dir):
     torch.save(model, output_path)
 
 
-def validation(epoch, model, data_loader, criterion, thr=0.5):
+def validation(epoch, model, data_loader, criterion, thr=0.5, wandb_run=None, global_step=None):
     print(f'Start validation #{epoch:2d}')
     model.eval()
     model = model.cuda()
@@ -219,7 +261,7 @@ def validation(epoch, model, data_loader, criterion, thr=0.5):
                 outputs = F.interpolate(outputs, size=(mask_h, mask_w), mode="bilinear")
             
             loss = criterion(outputs, masks)
-            total_loss += loss
+            total_loss += float(loss.item())
             cnt += 1
             
             outputs = torch.sigmoid(outputs)
@@ -239,21 +281,41 @@ def validation(epoch, model, data_loader, criterion, thr=0.5):
     print(dice_str)
     
     avg_dice = torch.mean(dices_per_class).item()
+    avg_loss = (total_loss / max(cnt, 1))
     
+    if wandb_run is not None:
+        step_for_log = int(global_step) if global_step is not None else int(epoch)
+        metrics = {
+            "val/avg_dice": avg_dice,
+            "val/loss": avg_loss,
+            "epoch": int(epoch),
+        }
+        # per-class dice도 같이
+        for c, d in zip(CLASSES, dices_per_class):
+            metrics[f"val/dice_{c}"] = float(d.item())
+
+        wandb_run.log(metrics, step=step_for_log)
+
     return avg_dice
 
 
 def train(model, data_loader, val_loader, criterion, optimizer, scheduler,
-          scheduler_name, num_epoch, val_every, saved_dir, exp_name,):
+          scheduler_name, num_epoch, val_every, saved_dir, 
+          exp_name, thr, wandb_run=None, wandb_log_every=25, cfg=None,):
     print(f'Start training..')
     
     n_class = len(CLASSES)
     best_dice = 0.
     model = model.cuda()
+
+    global_step = 0
     
     for epoch in range(num_epoch):
         model.train()
         
+        epoch_loss_sum = 0.0
+        epoch_cnt = 0
+
         for step, (images, masks) in enumerate(data_loader):            
             # gpu 연산을 위해 device 할당합니다.
             images, masks = images.cuda(), masks.cuda()
@@ -267,29 +329,56 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler,
             loss.backward()
             optimizer.step()
 
+            
+            loss_val = float(loss.item())
+            epoch_loss_sum += loss_val
+            epoch_cnt += 1
+
+            global_step += 1
+
+
             # onecycle: step per iteration
             if scheduler is not None and scheduler_name == "onecycle":
                 scheduler.step()
 
-            
+
             # step 주기에 따라 loss를 출력합니다.
             if (step + 1) % 25 == 0:
                 print(
                     f'{datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")} | '
                     f'Epoch [{epoch+1}/{num_epoch}], '
                     f'Step [{step+1}/{len(data_loader)}], '
-                    f'Loss: {round(loss.item(),4)}'
+                     f'Loss: {round(loss_val,4)}'
                 )
+
+            if wandb_run is not None and (global_step % int(wandb_log_every) == 0):
+                lr = float(optimizer.param_groups[0].get("lr", 0.0))
+                wandb_run.log(
+                    {
+                        "train/loss": loss_val,
+                        "train/lr": lr,
+                        "epoch": int(epoch + 1),
+                    },
+                    step=int(global_step),
+                )
+
+
         
         # epoch-based schedulers
         if scheduler is not None and scheduler_name not in ["plateau", "onecycle"]:
             scheduler.step()
 
-
+        if wandb_run is not None:
+            avg_train_loss = epoch_loss_sum / max(epoch_cnt, 1)
+            lr = float(optimizer.param_groups[0].get("lr", 0.0))
+            wandb_run.log(
+                {"train/epoch_loss": avg_train_loss, "train/lr": lr, "epoch": int(epoch + 1)},
+                step=int(global_step),
+            )
 
         # validation 주기에 따라 loss를 출력하고 best model을 저장합니다.
         if (epoch + 1) % val_every == 0:
-            dice = validation(epoch + 1, model, val_loader, criterion)
+            dice = validation(epoch + 1, model, val_loader, criterion, thr, wandb_run, global_step)
             
             # plateau scheduler needs metric
             if scheduler is not None and scheduler_name == "plateau":
@@ -299,14 +388,28 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler,
                 print(f"Best performance at epoch: {epoch + 1}, {best_dice:.4f} -> {dice:.4f}")
                 print(f"Save model in {saved_dir}")
                 best_dice = dice
-                save_model(model, file_name = f"{exp_name}.pth", save_dir=saved_dir)
 
+                ckpt_name = f"{exp_name}.pth"
+                save_model(model, file_name = ckpt_name, save_dir=saved_dir)
+                
+                if wandb_run is not None:
+                    wandb_run.log({"val/best_dice": float(best_dice)}, step=int(global_step))
+
+                    wb_cfg = getattr(cfg.exp, "wandb", None) if cfg is not None else None
+                    log_ckpt = bool(getattr(wb_cfg, "log_ckpt", True)) if wb_cfg is not None else True
+                    if log_ckpt:
+                        ckpt_path = os.path.join(saved_dir, ckpt_name)
+                        try:
+                            wandb_run.save(ckpt_path)
+                        except Exception:
+                            pass
 
 
 def main():
     ARGS = parse_args()
     CFG = load_cfg(ARGS)
 
+    wandb_run, wandb_log_every = maybe_init_wandb(CFG, ARGS)
     #preprocessing
     pre_tf = Pre.build_preprocess(
         name=CFG.preprocess.name,
@@ -333,6 +436,8 @@ def main():
 
     IMAGE_ROOT = CFG.data.image_root
     LABEL_ROOT = CFG.data.label_root
+
+    THR = CFG.infer.thr
 
     
     #CSV파일 불러오기.
@@ -440,6 +545,14 @@ def main():
         pretrained=CFG.model.pretrained,
     )
 
+    if wandb_run is not None:
+        wb_cfg = getattr(CFG.exp, "wandb", None)
+        if wb_cfg is not None and bool(getattr(wb_cfg, "watch", False)):
+            try:
+                wandb.watch(model, log="all", log_freq=int(getattr(wb_cfg, "watch_log_freq", 100)))
+            except Exception:
+                pass
+        
     # Loss function을 정의합니다.
     criterion = L.build_criterion(loss_name = CFG.loss.name, 
                                 pos_weight = CFG.loss.pos_weight,
@@ -481,8 +594,16 @@ def main():
     )
 
     train(model, train_loader, valid_loader, criterion, optimizer, scheduler,
-          CFG.scheduler.name, NUM_EPOCHS, VAL_EVERY, SAVED_DIR, EXP_NAME,)
+          CFG.scheduler.name, NUM_EPOCHS, VAL_EVERY, SAVED_DIR, EXP_NAME, THR,
+          wandb_run=wandb_run,
+          wandb_log_every=wandb_log_every,
+          cfg=CFG,)
 
+    if wandb_run is not None:
+        try:
+            wandb.finish()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
