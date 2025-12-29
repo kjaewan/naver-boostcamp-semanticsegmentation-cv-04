@@ -8,10 +8,16 @@ def build_criterion(
     focal_alpha: float | None = 0.25,   # None이면 alpha weighting 안 씀
     focal_gamma: float = 2.0,
     mix_weight: float = 0.5,            # *_dice 계열에서 첫 번째 loss 가중치
+
+    #boundary loss 관련
+    boundary_kernel: int = 3,           # 3 or 5 추천 (경계 두께/강도 조절)
+    boundary_main_weight: float = 0.8,  # (main loss) vs (boundary) mixing weight
+    boundary_loss_type: str = "bce",    # "bce" or "dice"
 ):
     """
     loss_name:
       "bce" | "bce_pos" | "dice" | "bce_dice" | "focal" | "focal_dice"
+      "boundary" | "bce_dice_boundary" | "focal_dice_boundary"
     """
     loss_name = loss_name.lower()
 
@@ -41,6 +47,23 @@ def build_criterion(
         focal = BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma)
         dice = DiceLoss()
         return MixLoss(focal, dice, first_weight=mix_weight)
+    
+    if loss_name == "boundary":
+        return BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+
+    if loss_name == "bce_dice_boundary":
+        main = MixLoss(nn.BCEWithLogitsLoss(), DiceLoss(), first_weight=mix_weight)
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+    if loss_name == "focal_dice_boundary":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            DiceLoss(),
+            first_weight=mix_weight,
+        )
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
 
     raise ValueError(f"Unknown loss preset: {loss_name}")
 
@@ -53,9 +76,12 @@ class DiceLoss(nn.Module):
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         # logits: (B, C, H, W), targets: (B, C, H, W) in {0,1}
         probs = torch.sigmoid(logits)
+
+        #메모리 레이아웃 최적화
         probs = probs.contiguous()
         targets = targets.contiguous()
 
+        #(B,C,H,W) -> (B,H,W)
         dims = (0, 2, 3)  # sum over batch + spatial
         intersection = (probs * targets).sum(dims)
         union = probs.sum(dims) + targets.sum(dims)
@@ -103,6 +129,62 @@ class BinaryFocalLossWithLogits(nn.Module):
         if self.reduction == "sum":
             return loss.sum()
         return loss
+
+#팽창과 수축을 이용하여 둘이 빼서 윤곽선만 남김
+class BoundaryLoss(nn.Module):
+    """
+    Boundary loss for multi-label segmentation.
+    - Build boundary maps from masks via (dilation - erosion).
+    - Compare predicted boundary vs target boundary.
+    """
+    def __init__(self, kernel_size: int = 3, loss_type: str = "bce", eps: float = 1e-7):
+        super().__init__()
+        if kernel_size % 2 == 0 or kernel_size < 3:
+            raise ValueError("kernel_size must be odd and >= 3 (e.g., 3 or 5)")
+        self.k = int(kernel_size)
+        self.p = self.k // 2
+        self.eps = eps
+        loss_type = str(loss_type).lower()
+        if loss_type not in ("bce", "dice"):
+            raise ValueError("loss_type must be one of: 'bce', 'dice'")
+        self.loss_type = loss_type
+
+    #주변 하나라도 1있으면 1로 만들어서 뚱뚱하게 만듬
+    def _dilate(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B,C,H,W) in [0,1]
+        return F.max_pool2d(x, kernel_size=self.k, stride=1, padding=self.p)
+
+    #주변에 하나라도 0있으면 0으로 만들어서 홀쭉하게만듬
+    def _erode(self, x: torch.Tensor) -> torch.Tensor:
+        # Erosion via duality: erode(x) = 1 - dilate(1 - x)
+        return 1.0 - F.max_pool2d(1.0 - x, kernel_size=self.k, stride=1, padding=self.p)
+
+    def _boundary_map(self, x: torch.Tensor) -> torch.Tensor:
+        # boundary = dilate - erode
+        b = self._dilate(x) - self._erode(x)
+        return b.clamp(0.0, 1.0)
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        # logits: (B,C,H,W), targets: (B,C,H,W) in {0,1}
+        targets = targets.type_as(logits)
+
+        probs = torch.sigmoid(logits)
+
+        # Boundary maps (soft for probs, binary-ish for targets)
+        pred_b = self._boundary_map(probs)
+        targ_b = self._boundary_map(targets)
+
+        if self.loss_type == "bce":
+            # BCE on boundary probabilities
+            return F.binary_cross_entropy(pred_b, targ_b)
+
+        # Dice on boundary maps (type이 DICE인 경우)
+        if self.loss_type == "dice":
+            dims = (0, 2, 3)
+            intersection = (pred_b * targ_b).sum(dims)
+            union = pred_b.sum(dims) + targ_b.sum(dims)
+            dice = (2.0 * intersection + self.eps) / (union + self.eps)
+            return 1.0 - dice.mean()
 
 
 class MixLoss(nn.Module):

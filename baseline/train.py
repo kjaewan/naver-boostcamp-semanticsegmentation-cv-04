@@ -558,7 +558,10 @@ def main():
                                 pos_weight = CFG.loss.pos_weight,
                                 focal_alpha = CFG.loss.focal_alpha,
                                 focal_gamma = CFG.loss.focal_gamma,
-                                mix_weight = CFG.loss.mix_weight,)
+                                mix_weight = CFG.loss.mix_weight,
+                                boundary_kernel = CFG.loss.boundary_kernel,
+                                boundary_main_weight = CFG.loss.boundary_main_weight,
+                                boundary_loss_type = CFG.loss.boundary_loss_type,)
 
     # Optimizer를 정의합니다.
     optimizer = Opt.build_optimizer(

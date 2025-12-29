@@ -1,0 +1,90 @@
+#train.py 관련
+exp:
+  name: fcn_resnet50_base4
+  wandb:
+    enabled: true
+    project: cv_domain_project2
+    entity: NBC_CV04          # 팀/개인 entity 있으면 넣고, 없으면 null
+    tags: ["baseline"]
+    notes: ""
+    mode: online          # online / offline / disabled
+    log_every: 10         # step 로그 주기
+    watch: false          # true면 wandb.watch 켬(느려질 수 있음)
+    watch_log_freq: 100
+    log_ckpt: false        # best ckpt 저장시 wandb에 파일 업로드(save)
+
+
+
+data:
+  fold: 0 #몇번 폴드를 사용할 것인지
+  split_dir: ./data/splits
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
+
+loss:
+  name: bce_dice
+  pos_weight: null
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+  mix_weight: 0.5
+
+optimizer:
+  name: adamw
+  lr: 1e-4
+  weight_decay: 1e-6
+  momentum: 0.9 #SGD용
+
+#전처리는 train/test 공통으로 적용
+preprocess:
+  name: clahe_border_mask_resize
+
+aug:
+  name: base
+
+train:
+  batch_size: 8 #train batch size
+  epochs: 5
+  val_every: 1
+
+scheduler:
+  name: none
+  # step / multistep
+  step_size: 10
+  gamma: 0.1
+  milestones: null
+  # cosine / warm restart
+  min_lr: 1e-6
+  t_max: null
+  t0: 10
+  t_mult: 2
+  # onecycle
+  max_lr: null
+  pct_start: 0.3
+  div_factor: 25.0
+  final_div_factor: 1e4
+  # plateau
+  patience: 3
+  factor: 0.5
+  plateau_mode: max
+
+model:
+  name: fcn_resnet50
+  pretrained: false
+
+
+#inference.py 관련
+#아래 등장하는 해상도는 train,inference 모두 공통으로 들어감
+
+infer:
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 512
+  output_size: 2048
+
+tta:
+  enabled: true
+  hflip: true #좌우반전
+  vflip: false #상하반전
+  scales: [512]          # 멀티스케일 쓰려면 [448, 512, 640] 같은 식
+  average: logits        # logits(추천) or prob
