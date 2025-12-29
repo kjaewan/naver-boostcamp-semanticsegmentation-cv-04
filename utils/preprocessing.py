@@ -3,8 +3,9 @@
 
 import albumentations as A
 import numpy as np
+from functools import partial
 
-def _mask_border(img: np.ndarray, border: int = 80) -> np.ndarray:
+def _mask_border(img: np.ndarray, border: int = 80, **kwargs) -> np.ndarray:
     # img: (H, W, C)
     out = img.copy()
     b = int(border)
@@ -38,15 +39,18 @@ def build_preprocess(name: str, input_size: int, border: int = 80):
 
 
     if name == "border_mask_resize":
+        fn = partial(_mask_border, border=border)
         return A.Compose([
-            A.Lambda(image=lambda x, **kwargs: _mask_border(x, border=border)),
+            A.Lambda(image=fn),
+            # A.Lambda(image=fn, mask=fn) #일단 굳이 테두리에 라벨이 없으니 이미지에만.
             A.Resize(input_size, input_size),
         ])
 
     if name == "clahe_border_mask_resize":
-        return A.Compose([
+        fn = partial(_mask_border, border=border)
+        return A.Compose([      
             A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
-            A.Lambda(image=lambda x, **kwargs: _mask_border(x, border=border)),
+            A.Lambda(image=fn),
             A.Resize(input_size, input_size),
         ])
     
