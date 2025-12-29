@@ -124,7 +124,7 @@ class XRayValInferenceDataset(Dataset):
         if image is None:
             raise FileNotFoundError(f"Image not found or unreadable: {image_path}")
 
-        image = image / 255.0
+        image = image.astype(np.float32) / 255.0
 
         if self.transforms is not None:
             out = self.transforms(image=image)
