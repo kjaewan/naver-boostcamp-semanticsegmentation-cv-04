@@ -175,7 +175,7 @@ class XRayInferenceDataset(Dataset):
         image_path = os.path.join(IMAGE_ROOT, image_name)
         
         image = cv2.imread(image_path)
-        image = image / 255.
+        image = image.astype(np.float32) / 255.0
         
         if self.transforms is not None:
             inputs = {"image": image}
