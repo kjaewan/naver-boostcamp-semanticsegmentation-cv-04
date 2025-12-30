@@ -13,12 +13,22 @@ def build_criterion(
     boundary_kernel: int = 3,           # 3 or 5 추천 (경계 두께/강도 조절)
     boundary_main_weight: float = 0.8,  # (main loss) vs (boundary) mixing weight
     boundary_loss_type: str = "bce",    # "bce" or "dice"
+
+    #tversky loss 관련
+    tversky_alpha: float = 0.5,   # FP weight
+    tversky_beta: float = 0.5,    # FN weight
+    tversky_gamma: float = 1.0,   # focal tversky용
 ):
     """
     loss_name:
       "bce" | "bce_pos" | "dice" | "bce_dice" | "focal" | "focal_dice"
       "boundary" | "bce_dice_boundary" | "focal_dice_boundary"
+      "tversky" | "focalTversky"
+      "bce_tversky" | "focal_Tversky" | "bce_focalTversky" | "focal_focalTversky"
+      "bce_tversky_boundary" | "focal_tversky_boundary" | "bce_focalTversky_boundary" | "focal_focalTversky_boundary"
     """
+
+    #편의상 focalbce는 그냥 focal로 표기함
     loss_name = loss_name.lower()
 
     if loss_name == "bce":
@@ -60,6 +70,77 @@ def build_criterion(
         main = MixLoss(
             BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
             DiceLoss(),
+            first_weight=mix_weight,
+        )
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+
+
+    if loss_name == "tversky":
+        return TverskyLoss(alpha=tversky_alpha, beta=tversky_beta)
+
+    if loss_name == "focaltversky":
+        return FocalTverskyLoss(alpha=tversky_alpha, beta=tversky_beta, gamma=tversky_gamma)
+
+
+
+    if loss_name == "bce_tversky":
+        main = MixLoss(nn.BCEWithLogitsLoss(), TverskyLoss(alpha=tversky_alpha, beta=tversky_beta), first_weight=mix_weight)
+        return main
+
+    if loss_name == "focal_tversky":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            TverskyLoss(alpha=tversky_alpha, beta=tversky_beta),
+            first_weight=mix_weight,
+        )
+        return main
+
+    if loss_name == "bce_focaltversky":
+        main = MixLoss(
+            nn.BCEWithLogitsLoss(),
+            FocalTverskyLoss(alpha=tversky_alpha, beta=tversky_beta, gamma=tversky_gamma),
+            first_weight=mix_weight,
+        )
+        return main
+
+    if loss_name == "focal_focaltversky":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            FocalTverskyLoss(alpha=tversky_alpha, beta=tversky_beta, gamma=tversky_gamma),
+            first_weight=mix_weight,
+        )
+        return main
+
+
+
+
+
+    if loss_name == "bce_tversky_boundary":
+        main = MixLoss(nn.BCEWithLogitsLoss(), TverskyLoss(alpha=tversky_alpha, beta=tversky_beta), first_weight=mix_weight)
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
+    
+    if loss_name == "focal_tversky_boundary":
+        main = MixLoss(BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma), TverskyLoss(alpha=tversky_alpha, beta=tversky_beta), first_weight=mix_weight)
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+    if loss_name == "bce_focaltversky_boundary":
+        main = MixLoss(
+            nn.BCEWithLogitsLoss(),
+            FocalTverskyLoss(alpha=tversky_alpha, beta=tversky_beta, gamma=tversky_gamma),
+            first_weight=mix_weight,
+        )
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        return MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+
+    if loss_name == "focal_focaltversky_boundary":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            FocalTverskyLoss(alpha=tversky_alpha, beta=tversky_beta, gamma=tversky_gamma),
             first_weight=mix_weight,
         )
         boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
@@ -185,6 +266,60 @@ class BoundaryLoss(nn.Module):
             union = pred_b.sum(dims) + targ_b.sum(dims)
             dice = (2.0 * intersection + self.eps) / (union + self.eps)
             return 1.0 - dice.mean()
+
+class TverskyLoss(nn.Module):
+    """
+    Tversky loss:
+      TI = (TP + eps) / (TP + alpha*FP + beta*FN + eps)
+      loss = 1 - TI
+    """
+    def __init__(self, alpha: float = 0.5, beta: float = 0.5, eps: float = 1e-7):
+        super().__init__()
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.eps = float(eps)
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        probs = torch.sigmoid(logits)
+        targets = targets.type_as(logits).contiguous()
+        probs = probs.contiguous()
+
+        # Sum over batch + spatial dims, keep channel
+        dims = (0, 2, 3)
+        tp = (probs * targets).sum(dims)
+        fp = (probs * (1.0 - targets)).sum(dims)
+        fn = ((1.0 - probs) * targets).sum(dims)
+
+        ti = (tp + self.eps) / (tp + self.alpha * fp + self.beta * fn + self.eps)
+        return 1.0 - ti.mean()
+
+
+class FocalTverskyLoss(nn.Module):
+    """
+    Focal Tversky loss:
+      loss = (1 - TI) ** gamma
+    """
+    def __init__(self, alpha: float = 0.5, beta: float = 0.5, gamma: float = 1.0, eps: float = 1e-7):
+        super().__init__()
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.gamma = float(gamma)
+        self.eps = float(eps)
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        probs = torch.sigmoid(logits)
+        targets = targets.type_as(logits).contiguous()
+        probs = probs.contiguous()
+
+        dims = (0, 2, 3)
+        tp = (probs * targets).sum(dims)
+        fp = (probs * (1.0 - targets)).sum(dims)
+        fn = ((1.0 - probs) * targets).sum(dims)
+
+        ti = (tp + self.eps) / (tp + self.alpha * fp + self.beta * fn + self.eps)
+        loss = (1.0 - ti).clamp_min(0.0).pow(self.gamma)
+        return loss.mean()
+
 
 
 class MixLoss(nn.Module):

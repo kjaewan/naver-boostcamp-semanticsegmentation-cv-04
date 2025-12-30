@@ -561,7 +561,10 @@ def main():
                                 mix_weight = CFG.loss.mix_weight,
                                 boundary_kernel = CFG.loss.boundary_kernel,
                                 boundary_main_weight = CFG.loss.boundary_main_weight,
-                                boundary_loss_type = CFG.loss.boundary_loss_type,)
+                                boundary_loss_type = CFG.loss.boundary_loss_type,
+                                tversky_alpha = CFG.loss.tversky_alpha,
+                                tversky_beta = CFG.loss.tversky_beta,
+                                tversky_gamma = CFG.loss.tversky_gamma,)
 
     # Optimizer를 정의합니다.
     optimizer = Opt.build_optimizer(
