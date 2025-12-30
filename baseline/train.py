@@ -224,12 +224,12 @@ def dice_coef(y_true, y_pred):
     eps = 0.0001
     return (2. * intersection + eps) / (torch.sum(y_true_f, -1) + torch.sum(y_pred_f, -1) + eps)
 
-def load_model(model_name: str, num_classes: int, pretrained: bool):
+def load_model(model_name: str, num_classes: int, pretrained: bool, **kwargs):
     # model_name="fcn_resnet50" -> src.models.fcn_resnet50 모듈 import
     module = importlib.import_module(f"src.models.{model_name}")
     if not hasattr(module, "build_model"):
         raise AttributeError(f"src/models/{model_name}.py must define build_model(num_classes, pretrained, **kwargs)")
-    return module.build_model(num_classes=num_classes, pretrained=pretrained)
+    return module.build_model(num_classes=num_classes, pretrained=pretrained, **kwargs)
 
 
 def save_model(model, file_name, save_dir):
@@ -539,10 +539,17 @@ def main():
     )
 
 
+    # Extract additional model config options (for HRNet, etc.)
+    model_kwargs = {}
+    for key in ['backbone', 'use_ocr', 'dropout']:
+        if hasattr(CFG.model, key):
+            model_kwargs[key] = getattr(CFG.model, key)
+    
     model = load_model(
         model_name=CFG.model.name,
         num_classes=len(CLASSES),
         pretrained=CFG.model.pretrained,
+        **model_kwargs,
     )
 
     if wandb_run is not None:
