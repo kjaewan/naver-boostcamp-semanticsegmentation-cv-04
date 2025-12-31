@@ -31,10 +31,11 @@
 │  ├─ loss.py                   # train.py용 loss function
 │  ├─ make_split_dataset.py     # train dataset을 fold별로 분할 (data/splits 저장)
 │  ├─ optimizer.py              # train.py용 optimizer
+│  ├─ preprocessing.py          # 데이터 전처리(train / inference 공통 적용)
 │  ├─ scheduler.py              # train.py용 scheduler
 │  ├─ test_on_validation.py     # 체크포인트를 불러와 val set에 대한 pred CSV 저장
 │  ├─ TTA.py                    # inference_with_TTA.py용 TTA 모듈
-│  └─ visualize.py
+│  └─ visualize.ipynb
 ├─ .gitignore
 ├─ README.md
 └─ requirements.txt
@@ -108,6 +109,9 @@ python -m utils.calc_metric_with_CSV --config experiments/exp.yaml
 ## 💡 Contribution Guide
 
 새로운 학습 파이프라인 실험 시 `baseline/` 폴더 내의 `train.py` 및 `inference.py` 코드를 복사하여 사용해야함
+
+Train :  preprocessing + augmentation 적용
+Test : preprocessing + TTA 적용
 
 ```
 
