@@ -94,7 +94,7 @@ def _points_to_np(points, sx=1.0, sy=1.0):
     else:
         arr = np.array(points, dtype=np.float32)
 
-    #좌표를 sx,sy로 resize하고 이후 반올림
+    #좌표를 sx,sy비율로 scale up하고 이후 반올림
     arr[:, 0] *= sx
     arr[:, 1] *= sy
     arr = np.round(arr).astype(np.int32)
@@ -225,6 +225,7 @@ def main():
     val_items = val_df[["image_rel", "label_rel", "image_name"]].to_dict("records")
     print(f"[VAL] split='{split_name}' images: {len(val_items)}")
 
+
     # Load prediction CSV
     pred_df = pd.read_csv(pred_csv)
     # expected columns: image_name, class, rle
@@ -261,6 +262,11 @@ def main():
 
     # Per-image per-class dice results
     rows = []
+
+    #accumulators for pixel-level TP/FP/FN (at out_size resolution)
+    tp_sum = {c: 0 for c in CLASSES}
+    fp_sum = {c: 0 for c in CLASSES}
+    fn_sum = {c: 0 for c in CLASSES}
 
     for item in tqdm(val_items, desc="Computing DICE"):
         image_rel = item["image_rel"]
@@ -299,6 +305,16 @@ def main():
             rle = pred_map.get((image_name, c), None)
             pred_mask = decode_rle_to_mask(rle, out_size, out_size)
             gt_mask = gt_masks[c]
+            
+            #accumulate pixel-level TP/FP/FN
+            _tp = int(np.logical_and(pred_mask, gt_mask).sum())
+            _ps = int(pred_mask.sum())
+            _gs = int(gt_mask.sum())
+            tp_sum[c] += _tp
+            fp_sum[c] += (_ps - _tp)
+            fn_sum[c] += (_gs - _tp)
+
+
             d = dice_score(pred_mask, gt_mask)
             row[c] = d
             dices.append(d)
@@ -312,12 +328,33 @@ def main():
     class_means = res_df[CLASSES].mean(axis=0, skipna=True).sort_values(ascending=False)
     overall_mean = float(res_df[CLASSES].values.mean())
 
+
+
+
+
+
+
     print("\n========== DICE Summary ==========")
     print(f"Overall mean DICE (all images × all classes): {overall_mean:.6f}\n")
 
     print("[Class-wise mean DICE]")
+    print(f"  {'class':12s}  {'dice':>9s}  {'P':>7s}  {'R':>7s}  {'FP%':>7s}  {'FN%':>7s}")
+    eps = 1e-9
     for c, v in class_means.items():
-        print(f"  {c:12s}: {float(v):.6f}")
+        tp = tp_sum[c]
+        fp = fp_sum[c]
+        fn = fn_sum[c]
+
+        precision = tp / (tp + fp + eps)
+        recall    = tp / (tp + fn + eps)
+        fp_rate   = fp / (tp + fp + eps)
+        fn_rate   = fn / (tp + fn + eps)
+
+        print(
+            f"  {c:12s}  {float(v):9.6f}  "
+            f"{precision:7.3f}  {recall:7.3f}  "
+            f"{fp_rate*100:6.2f}%  {fn_rate*100:6.2f}%"
+        )
 
     # Worst images by mean_dice
     worst_df = res_df.sort_values("mean_dice", ascending=True).head(worst_k)
