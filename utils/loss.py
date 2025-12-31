@@ -18,6 +18,13 @@ def build_criterion(
     tversky_alpha: float = 0.5,   # FP weight
     tversky_beta: float = 0.5,    # FN weight
     tversky_gamma: float = 1.0,   # focal tversky용
+
+    # hd(hausdorff-like) loss related (approx)
+    hd_kernel: int = 3,           # used for morphological boundary extraction
+    hd_max_dist: int = 32,        # distance band (bigger = slower), 느리면 16부터 시작
+    hd_power: float = 2.0,        # distance weight power
+    hd_threshold: float = 0.5,    # threshold for boundary extraction
+    hd_main_weight: float = 0.9,  # (main loss) vs (hd) mixing weight (0.9아래로주지말것)
 ):
     """
     loss_name:
@@ -26,6 +33,10 @@ def build_criterion(
       "tversky" | "focalTversky"
       "bce_tversky" | "focal_Tversky" | "bce_focalTversky" | "focal_focalTversky"
       "bce_tversky_boundary" | "focal_tversky_boundary" | "bce_focalTversky_boundary" | "focal_focalTversky_boundary"
+      "hd"
+      "bce_dice_hd" | "focal_dice_hd"
+      "bce_dice_boundary_hd" | "focal_dice_boundary_hd"
+      "focal_tversky_hd" | "focal_tversky_boundary_hd"
     """
 
     #편의상 focalbce는 그냥 focal로 표기함
@@ -145,6 +156,104 @@ def build_criterion(
         )
         boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
         return MixLoss(main, boundary, first_weight=boundary_main_weight)
+    
+
+
+    if loss_name == "hd":
+        return ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+
+    if loss_name == "bce_dice_hd":
+        main = MixLoss(nn.BCEWithLogitsLoss(), DiceLoss(), first_weight=mix_weight)
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
+
+
+    if loss_name == "focal_dice_hd":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            DiceLoss(),
+            first_weight=mix_weight,
+        )
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
+
+    if loss_name == "bce_dice_boundary_hd":
+        main = MixLoss(nn.BCEWithLogitsLoss(), DiceLoss(), first_weight=mix_weight)
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        main = MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
+
+
+    if loss_name == "focal_dice_boundary_hd":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            DiceLoss(),
+            first_weight=mix_weight,
+        )
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        main = MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
+
+
+    if loss_name == "focal_tversky_hd":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            TverskyLoss(alpha=tversky_alpha, beta=tversky_beta),
+            first_weight=mix_weight,
+        )
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
+
+    if loss_name == "focal_tversky_boundary_hd":
+        main = MixLoss(
+            BinaryFocalLossWithLogits(alpha=focal_alpha, gamma=focal_gamma),
+            TverskyLoss(alpha=tversky_alpha, beta=tversky_beta),
+            first_weight=mix_weight,
+        )
+        boundary = BoundaryLoss(kernel_size=boundary_kernel, loss_type=boundary_loss_type)
+        main = MixLoss(main, boundary, first_weight=boundary_main_weight)
+
+        hd = ApproxHausdorffLoss(
+            kernel_size=hd_kernel,
+            max_dist=hd_max_dist,
+            power=hd_power,
+            threshold=hd_threshold,
+        )
+        return MixLoss(main, hd, first_weight=hd_main_weight)
 
     raise ValueError(f"Unknown loss preset: {loss_name}")
 
@@ -320,6 +429,99 @@ class FocalTverskyLoss(nn.Module):
         loss = (1.0 - ti).clamp_min(0.0).pow(self.gamma)
         return loss.mean()
 
+
+#MONAI라이브러리 그것과 거의 유사함
+class ApproxHausdorffLoss(nn.Module):
+    """
+    Approx Hausdorff-like loss (no external deps).
+    - Builds hard boundary maps via (dilation - erosion)
+    - Approximates distance-to-boundary within a capped band (max_dist)
+    - Weights squared error by distance (farther mistakes get higher penalty)
+
+    Note:
+    - This is NOT the exact Hausdorff distance.
+    - It behaves similarly by emphasizing large boundary misplacements / outliers.
+    """
+    def __init__(
+        self,
+        kernel_size: int = 3,
+        max_dist: int = 32,
+        power: float = 2.0,
+        threshold: float = 0.5,
+        eps: float = 1e-7,
+    ):
+        super().__init__()
+        if kernel_size % 2 == 0 or kernel_size < 3:
+            raise ValueError("kernel_size must be odd and >= 3 (e.g., 3 or 5)")
+        self.k = int(kernel_size)
+        self.p = self.k // 2
+        self.max_dist = int(max_dist)
+        self.power = float(power)
+        self.th = float(threshold)
+        self.eps = float(eps)
+
+    def _dilate_bool(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B,C,H,W) bool
+        x_f = x.float()
+        y = F.max_pool2d(x_f, kernel_size=self.k, stride=1, padding=self.p)
+        return y > 0.0
+
+    #모폴리지연산 -> 윤곽선따기
+    def _boundary_from_mask(self, m: torch.Tensor) -> torch.Tensor:
+        # m: (B,C,H,W) float in [0,1] (or {0,1})
+        # Use a hard mask for stable boundary extraction
+        m = (m > self.th).float()
+        dil = F.max_pool2d(m, kernel_size=self.k, stride=1, padding=self.p)
+        ero = 1.0 - F.max_pool2d(1.0 - m, kernel_size=self.k, stride=1, padding=self.p)
+        b = (dil - ero)  # in [0,1]
+        return b > 0.0
+
+    #경계선으로부터 한칸씩 안쪽으로 퍼져나가면서 거리를 계산
+    def _approx_dist_to_boundary(self, boundary: torch.Tensor) -> torch.Tensor:
+        # boundary: (B,C,H,W) bool
+        # Returns: (B,C,H,W) float distance in [0, max_dist]
+        dist = torch.full(boundary.shape, float(self.max_dist), device=boundary.device, dtype=torch.float32)
+        visited = boundary.clone()
+        dist[visited] = 0.0
+
+        cur = visited
+        # Expand rings outward from boundary
+        for d in range(1, self.max_dist + 1):
+            cur = self._dilate_bool(cur) #한칸씩 확장
+            new = cur & (~visited) #아직 방문 안한 영역만
+            if not new.any():
+                break
+            dist[new] = float(d)
+            visited |= new
+
+        return dist
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        # logits: (B,C,H,W), targets: (B,C,H,W) in {0,1}
+        targets = targets.type_as(logits)
+        probs = torch.sigmoid(logits)
+
+        # Squared error (dice metric is overlap-based, so keep main loss for overlap;
+        # here we just add "outlier boundary" pressure)
+        err = (probs - targets).pow(2)
+
+        # Distance weights are computed without gradient (stable, cheaper)
+        with torch.no_grad():
+            b_gt = self._boundary_from_mask(targets)
+            d_gt = self._approx_dist_to_boundary(b_gt)
+
+            b_pr = self._boundary_from_mask(probs)
+            d_pr = self._approx_dist_to_boundary(b_pr)
+
+            # Symmetric-ish weighting: punish errors that are far from either boundary->일종의 outlier억제
+            # d = torch.maximum(d_gt, d_pr)
+            # 또는 보다 직관적으로
+            d = d_gt
+
+            # Normalize to [0,1] and apply power
+            w = (d / (float(self.max_dist) + self.eps)).clamp(0.0, 1.0).pow(self.power)
+
+        return (err * w).mean()
 
 
 class MixLoss(nn.Module):

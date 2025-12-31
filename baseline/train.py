@@ -564,7 +564,13 @@ def main():
                                 boundary_loss_type = CFG.loss.boundary_loss_type,
                                 tversky_alpha = CFG.loss.tversky_alpha,
                                 tversky_beta = CFG.loss.tversky_beta,
-                                tversky_gamma = CFG.loss.tversky_gamma,)
+                                tversky_gamma = CFG.loss.tversky_gamma,
+                                hd_kernel = CFG.loss.hd_kernel,
+                                hd_max_dist = CFG.loss.hd_max_dist,
+                                hd_power = CFG.loss.hd_power,
+                                hd_threshold = CFG.loss.hd_threshold,
+                                hd_main_weight = CFG.loss.hd_main_weight,
+                                )
 
     # Optimizer를 정의합니다.
     optimizer = Opt.build_optimizer(
