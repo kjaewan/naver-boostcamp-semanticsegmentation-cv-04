@@ -366,7 +366,9 @@ class BoundaryLoss(nn.Module):
 
         if self.loss_type == "bce":
             # BCE on boundary probabilities
-            return F.binary_cross_entropy(pred_b, targ_b)
+            # return F.binary_cross_entropy(pred_b, targ_b)
+            with torch.cuda.amp.autocast(enabled=False):
+                return F.binary_cross_entropy(pred_b.float(), targ_b.float())
 
         # Dice on boundary maps (type이 DICE인 경우)
         if self.loss_type == "dice":

@@ -26,10 +26,20 @@ def build_preprocess(name: str, input_size: int, border: int = 80):
     """
     name = str(name)
 
+    if name == "base":
+        return A.Compose([
+        ])
+
     if name == "resize":
         return A.Compose([
             A.Resize(input_size, input_size),
         ])
+    
+    if name == "clahe":
+        return A.Compose([
+            A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
+        ])
+
 
     if name == "clahe_resize":
         return A.Compose([
@@ -52,6 +62,14 @@ def build_preprocess(name: str, input_size: int, border: int = 80):
             A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
             A.Lambda(image=fn),
             A.Resize(input_size, input_size),
+        ])
+    
+
+    if name == "clahe_border_mask":
+        fn = partial(_mask_border, border=border)
+        return A.Compose([      
+            A.CLAHE(clip_limit=2.0, tile_grid_size=(8, 8), p=1.0),
+            A.Lambda(image=fn),
         ])
     
 

@@ -246,7 +246,8 @@ class XRayRoiDataset(Dataset):
         self.is_train = bool(is_train)
         self.transforms = transforms
 
-        # Precompute crop sizes from ROI box (for bucketing)
+        # Precompute crop sizes from ROI box
+        # 나중에 bucketing할때 사용
         self.crop_sizes: List[Tuple[int, int]] = []
         for s in self.samples:
             h = max(1, int(s.y2) - int(s.y1))
@@ -326,7 +327,8 @@ class XRayRoiDataset(Dataset):
 # -------------------------
 # Bucketing + padding
 # -------------------------
-def _ceil_to(x: int, divisor: int) -> int:
+#일단 32의 배수로 변환.ex) x=100, divisor=32 -> 128로 변환
+def _ceil_to(x: int, divisor: int) -> int: 
     if divisor <= 1:
         return int(x)
     return int(((x + divisor - 1) // divisor) * divisor)
@@ -337,7 +339,7 @@ def assign_bucket(max_hw: int, bucket_sizes: List[int], pad_divisor: int) -> int
         return _ceil_to(max_hw, pad_divisor)
     for b in bucket_sizes:
         if max_hw <= int(b):
-            return _ceil_to(int(b), pad_divisor)
+            return _ceil_to(int(b), pad_divisor) 
     # bigger than any bucket -> round up to divisor
     return _ceil_to(max_hw, pad_divisor)
 
@@ -364,6 +366,7 @@ class BucketBatchSampler(Sampler[List[int]]):
         self.drop_last = bool(drop_last)
 
         # Pre-build buckets
+        # yaml에 사전정의된 사이즈로 바구니 배정
         self.bucket_to_indices: Dict[int, List[int]] = {}
         for i in range(len(dataset)):
             h, w = dataset.get_crop_hw(i)
@@ -398,6 +401,7 @@ class BucketBatchSampler(Sampler[List[int]]):
                 yield batch
 
 
+#서로 다른 크기의 ROI을 Batch로 합쳐주기 위해 padding해서 사각형으로만듬
 def pad_collate_fn(batch, pad_value_img: float = 0.0, pad_value_mask: float = 0.0):
     """
     batch: list of (image(C, H, W), mask(C, H, W), oh, ow)
@@ -500,53 +504,68 @@ def validate_roi(
     roi_name: str,
     wandb_run=None,
     global_step: Optional[int] = None,
+    use_amp: bool = True,
 ):
     model.eval()
     model.cuda()
+
+    # move indices to GPU once
+    subset_inds_t = subset_inds_t.cuda()
+    other_inds_t = other_inds_t.cuda()
 
     all_dices = []
     total_loss = 0.0
     cnt = 0
 
-    for images, masks, sizes in tqdm(loader, desc=f"[val:{roi_name}] epoch {epoch}", total=len(loader)):
-        images = images.cuda(non_blocking=True)
-        masks = masks.cuda(non_blocking=True)
+    with torch.no_grad():
+        for images, masks, sizes in tqdm(loader, desc=f"[val:{roi_name}] epoch {epoch}", total=len(loader)):
+            images = images.cuda(non_blocking=True)
+            masks = masks.cuda(non_blocking=True)
 
-        outputs = model(images)["out"]  # (B,C,H,W)
-        B = outputs.size(0)
+            # forward in autocast
+            with autocast(enabled=use_amp):
+                outputs = model(images)["out"]  # (B,C,H,W)
 
-        # per-sample unpad -> loss
-        for i in range(B):
-            oh, ow = sizes[i]
-            out_i = outputs[i:i+1, :, :oh, :ow]
-            msk_i = masks[i:i+1, :, :oh, :ow]
+            B = outputs.size(0)
 
-            # Align output size to mask if needed
-            if out_i.size(-2) != msk_i.size(-2) or out_i.size(-1) != msk_i.size(-1):
-                out_i = F.interpolate(out_i, size=msk_i.shape[-2:], mode="bilinear")
+            # per-sample unpad -> loss
+            # padding시킨 부분은 빼고 진짜 영역만 가져옴.
+            for i in range(B):
+                oh, ow = sizes[i]
+                out_i = outputs[i:i+1, :, :oh, :ow]
+                msk_i = masks[i:i+1, :, :oh, :ow]
 
-            out_sub = out_i.index_select(1, subset_inds_t.to(out_i.device))
-            msk_sub = msk_i.index_select(1, subset_inds_t.to(msk_i.device))
+                # Align output size to mask if needed
+                if out_i.size(-2) != msk_i.size(-2) or out_i.size(-1) != msk_i.size(-1):
+                    out_i = F.interpolate(
+                        out_i,
+                        size=msk_i.shape[-2:],
+                        mode="bilinear",
+                        align_corners=False,
+                    )
 
-            loss_main = main_criterion(out_sub, msk_sub)
+                out_sub = out_i.index_select(1, subset_inds_t)
+                msk_sub = msk_i.index_select(1, subset_inds_t)
 
-            # other channels (weak)
-            if other_weight > 0.0 and other_inds_t.numel() > 0:
-                out_oth = out_i.index_select(1, other_inds_t.to(out_i.device))
-                msk_oth = msk_i.index_select(1, other_inds_t.to(msk_i.device))
-                loss_oth = aux_criterion(out_oth, msk_oth)
-                loss = loss_main + other_weight * loss_oth
-            else:
-                loss = loss_main
+                loss_main = main_criterion(out_sub, msk_sub)
 
-            total_loss += float(loss.item())
-            cnt += 1
+                # other channels (weak)
+                if other_weight > 0.0 and other_inds_t.numel() > 0:
+                    out_oth = out_i.index_select(1, other_inds_t)
+                    msk_oth = msk_i.index_select(1, other_inds_t)
+                    loss_oth = aux_criterion(out_oth, msk_oth)
+                    loss = loss_main + other_weight * loss_oth
+                else:
+                    loss = loss_main
 
-            # Dice on subset (main target)
-            prob_sub = torch.sigmoid(out_sub)
-            pred_sub = (prob_sub > thr).float()
-            dice = dice_coef(msk_sub, pred_sub)  # (1, Csub)
-            all_dices.append(dice.detach().cpu())
+                total_loss += float(loss.item())
+                cnt += 1
+
+                # Dice on subset (main target)
+                prob_sub = torch.sigmoid(out_sub)
+                pred_sub = (prob_sub > thr).float()
+                dice = dice_coef(msk_sub, pred_sub)  # (1, Csub)
+                all_dices.append(dice.detach().cpu())
 
     if not all_dices:
         avg_dice = 0.0
@@ -609,6 +628,19 @@ def train_roi(
 
     best_dice = 0.0
     model = model.cuda()
+
+    # AMP settings (default True)
+    use_amp = True
+    if cfg is not None:
+        rt = getattr(cfg, "roi_training", None)
+        if rt is not None:
+            use_amp = bool(getattr(rt, "amp", True))
+    scaler = GradScaler(enabled=use_amp)
+
+    # move indices to GPU once (avoid .to() inside loop)
+    subset_inds_t = subset_inds_t.cuda()
+    other_inds_t = other_inds_t.cuda()
+
     global_step = 0
 
     for epoch in range(num_epoch):
@@ -620,39 +652,48 @@ def train_roi(
             images = images.cuda(non_blocking=True)
             masks = masks.cuda(non_blocking=True)
 
-            outputs = model(images)["out"]
-            B = outputs.size(0)
+            optimizer.zero_grad(set_to_none=True)
 
-            # accumulate per-sample loss (unpadded)
-            loss_sum = 0.0
-            for i in range(B):
-                oh, ow = sizes[i]
-                out_i = outputs[i:i+1, :, :oh, :ow]
-                msk_i = masks[i:i+1, :, :oh, :ow]
+            with autocast(enabled=use_amp):
+                outputs = model(images)["out"]
+                B = outputs.size(0)
 
-                if out_i.size(-2) != msk_i.size(-2) or out_i.size(-1) != msk_i.size(-1):
-                    out_i = F.interpolate(out_i, size=msk_i.shape[-2:], mode="bilinear")
+                # accumulate per-sample loss (unpadded)
+                # 배치 안에 사진을 한장씩 꺼내서 처리함!! (ROI크기가 다 다르므로)
+                loss_sum = 0.0
+                for i in range(B):
+                    oh, ow = sizes[i]
+                    out_i = outputs[i:i+1, :, :oh, :ow]
+                    msk_i = masks[i:i+1, :, :oh, :ow]
 
-                out_sub = out_i.index_select(1, subset_inds_t.to(out_i.device))
-                msk_sub = msk_i.index_select(1, subset_inds_t.to(msk_i.device))
-                loss_main = main_criterion(out_sub, msk_sub)
+                    if out_i.size(-2) != msk_i.size(-2) or out_i.size(-1) != msk_i.size(-1):
+                        out_i = F.interpolate(
+                            out_i,
+                            size=msk_i.shape[-2:],
+                            mode="bilinear",
+                            align_corners=False,
+                        )
 
-                if other_weight > 0.0 and other_inds_t.numel() > 0:
-                    out_oth = out_i.index_select(1, other_inds_t.to(out_i.device))
-                    msk_oth = msk_i.index_select(1, other_inds_t.to(msk_i.device))
-                    loss_oth = aux_criterion(out_oth, msk_oth)
-                    loss_i = loss_main + other_weight * loss_oth
-                else:
-                    loss_i = loss_main
+                    out_sub = out_i.index_select(1, subset_inds_t)
+                    msk_sub = msk_i.index_select(1, subset_inds_t)
+                    loss_main = main_criterion(out_sub, msk_sub)
 
-                loss_sum = loss_sum + loss_i
+                    if other_weight > 0.0 and other_inds_t.numel() > 0:
+                        out_oth = out_i.index_select(1, other_inds_t)
+                        msk_oth = msk_i.index_select(1, other_inds_t)
+                        loss_oth = aux_criterion(out_oth, msk_oth)
+                        loss_i = loss_main + other_weight * loss_oth
+                    else:
+                        loss_i = loss_main
 
-            # mean over batch
-            loss = loss_sum / max(B, 1)
+                    loss_sum = loss_sum + loss_i
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+                # mean over batch
+                loss = loss_sum / max(B, 1)
+
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
             loss_val = float(loss.item())
             epoch_loss_sum += loss_val
@@ -710,6 +751,7 @@ def train_roi(
                 roi_name=roi_name,
                 wandb_run=wandb_run,
                 global_step=global_step,
+                use_amp=use_amp,
             )
 
             # plateau scheduler needs metric
@@ -722,7 +764,25 @@ def train_roi(
 
                 ckpt_name = f"{exp_name}_{roi_name}.pth"
                 ckpt_path = os.path.join(saved_dir, ckpt_name)
-                torch.save(model, ckpt_path)
+
+                state_dict = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
+
+                torch.save(
+                    {
+                        "state_dict": state_dict,
+                        "epoch": epoch + 1,
+                        "best_dice": best_dice,
+                        "roi_name": roi_name,
+                        "model_name": str(cfg.model.name),
+                        "num_classes": len(CLASSES),
+                        # resume 위해서.
+                        "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                        "scaler": scaler.state_dict() if scaler is not None else None,
+                    },
+                    ckpt_path
+                )
+
                 print(f"Saved: {ckpt_path}")
 
                 if wandb_run is not None:

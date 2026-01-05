@@ -95,6 +95,24 @@ def build_transforms(aug: str):
             A.GridDistortion(num_steps=5, distort_limit=0.03, p=0.2),
         ])
     
+    if aug == "xray_3":
+        return A.Compose([
+            A.HorizontalFlip(p=0.5), # 손의 좌우 반전은 뼈 구조 학습에 무관하므로 효과적
+            A.ShiftScaleRotate(shift_limit=0.05, scale_limit=0.05, rotate_limit=10, p=0.5),
+            
+            # 탄성 변형은 확률을 너무 높이지 않는 것이 좋습니다.
+            A.OneOf([
+                A.ElasticTransform(alpha=120, sigma=120 * 0.05, alpha_affine=120 * 0.03, p=1),
+                A.GridDistortion(p=1),
+            ], p=0.1),
+            
+            # 명암 대비 강화는 매우 중요합니다.
+            A.OneOf([
+                A.RandomBrightnessContrast(p=1),
+                A.RandomGamma(p=1),
+            ], p=0.1)
+        ])
+    
     raise ValueError(f"Unknown aug preset: {aug}")
 
     
