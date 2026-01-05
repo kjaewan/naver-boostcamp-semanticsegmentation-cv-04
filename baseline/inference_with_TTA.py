@@ -25,10 +25,15 @@ from torchvision import models
 
 
 # 추가
+import sys
 import argparse
 from omegaconf import OmegaConf
 from utils.TTA import predict_with_tta
 import utils.preprocessing as Pre
+
+# src/models import (kfold checkpoint 지원)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.models.hrnet_v2 import HRNetSimple
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -51,15 +56,40 @@ CFG = FULL_CFG.infer          # inference 관련 설정
 TTA_CFG = getattr(FULL_CFG, "tta", None)
 
 
-SAVED_DIR = "checkpoints"
+SAVED_DIR = getattr(CFG, "checkpoint_dir", "checkpoints")
 
-#모델 진짜 checkpoint에 있는지 검사
-ckpt_path = os.path.join(SAVED_DIR, f"{FULL_CFG.exp.name}.pth")
-if not os.path.isfile(ckpt_path):
-    raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+# 체크포인트 경로 탐색 (다양한 확장자 지원)
+ckpt_base = os.path.join(SAVED_DIR, f"{FULL_CFG.exp.name}")
+ckpt_path = None
+for ext in ["", ".pth", ".pt"]:
+    candidate = ckpt_base + ext
+    if os.path.isfile(candidate):
+        ckpt_path = candidate
+        break
 
+if ckpt_path is None:
+    raise FileNotFoundError(f"Checkpoint not found: {ckpt_base}[.pth/.pt]")
 
-model = torch.load(ckpt_path)
+print(f"[INFO] Loading checkpoint: {ckpt_path}")
+
+# 체크포인트 로드 및 타입 자동 감지
+checkpoint = torch.load(ckpt_path, map_location="cpu")
+
+if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+    # state_dict 형식 (kfold 체크포인트)
+    print("[INFO] Detected state_dict format (kfold checkpoint)")
+    saved_cfg = checkpoint.get("config", {})
+    num_classes = saved_cfg.get("num_classes", 29)
+    
+    print(f"[INFO] Creating HRNetSimple (num_classes={num_classes})")
+    model = HRNetSimple(num_classes=num_classes, pretrained=False)
+    
+    model.load_state_dict(checkpoint["model_state_dict"])
+    print(f"[INFO] Loaded state_dict (best_dice={checkpoint.get('best_dice', 'N/A')})")
+else:
+    # 전체 모델 형식 (기존 .pth)
+    print("[INFO] Detected full model format")
+    model = checkpoint
 
 IMAGE_ROOT = FULL_CFG.data.image_root
 

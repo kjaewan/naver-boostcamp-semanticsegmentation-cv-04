@@ -1,0 +1,26 @@
+# inference_test.yaml - kfold 체크포인트 테스트용
+# 사용법: python inference_with_TTA.py --config experiments/inference_test.yaml
+
+exp:
+  name: best_hrnet_fold0  # 확장자 없이 (자동 탐색: .pt/.pth)
+
+data:
+  image_root: /data/ephemeral/home/data/test/DCM
+
+preprocess:
+  name: resize
+
+infer:
+  checkpoint_dir: /data/ephemeral/home/code/checkpoints/hrnet_kfold
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 1024
+  output_size: 2048
+
+tta:
+  enabled: true
+  hflip: true
+  vflip: false
+  scales: [1024]
+  average: logits
