@@ -25,6 +25,7 @@ from torchvision import models
 
 
 # 추가
+import sys
 import argparse
 from omegaconf import OmegaConf
 from utils.TTA import predict_with_tta

@@ -1,0 +1,135 @@
+# exp_kfold.yaml - train_kfold.py와 동일한 효과를 내는 설정
+# 사용법: python baseline/train.py --config experiments/exp_kfold.yaml
+#
+# train_kfold.py CFG 기준:
+#   - HRNet-W48 + Simple Head (OCR 없음)
+#   - Dice + BCE + Boundary Loss
+#   - 1024 해상도, batch 2, accumulation 4 (effective=8)
+#   - epochs 60, warmup 5, patience 10
+
+exp:
+  name: hrnet_kfold_fold0  # 체크포인트 이름
+  wandb:
+    enabled: false
+    project: cv_domain_project2
+    entity: null
+    tags: ["hrnet_v2", "kfold", "simple"]
+    notes: "HRNet-W48 Simple Head - matching train_kfold.py"
+    mode: offline
+    log_every: 25
+    watch: false
+    watch_log_freq: 100
+    log_ckpt: false
+
+data:
+  fold: 0  # 0~4 중 선택 (folds_to_train과 동일)
+  split_dir: ./data/splits  # split_fold0.csv 등이 있어야 함
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
+
+# ============================================
+# Loss: Dice + BCE + Boundary (train_kfold.py와 동일)
+# ============================================
+loss:
+  name: bce_dice  # pro-cv에서 지원하는 loss 중 선택, 기존은 DICE + BCE + Boundary
+  pos_weight: null
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+  mix_weight: 0.5  # dice_weight와 유사
+  # Boundary 설정 (train_kfold.py: boundary_weight=0.1)
+  boundary_kernel: 3
+  boundary_main_weight: 0.9  # 1 - boundary_weight
+  boundary_loss_type: bce
+  # Tversky (사용 안함)
+  tversky_alpha: 0.5
+  tversky_beta: 0.5
+  tversky_gamma: 1.0
+  # HD Loss (사용 안함)
+  hd_kernel: 3
+  hd_max_dist: 20
+  hd_power: 2.0
+  hd_threshold: 0.5
+  hd_main_weight: 0.8
+
+# ============================================
+# Optimizer (train_kfold.py와 동일)
+# ============================================
+optimizer:
+  name: adamw
+  lr: 1e-4           # train_kfold.py CFG['lr']
+  weight_decay: 1e-4  # train_kfold.py CFG['weight_decay']
+  momentum: 0.9
+
+# ============================================
+# Preprocessing: 1024 해상도
+# ============================================
+preprocess:
+  name: resize
+
+# ============================================
+# Augmentation: Strong Aug
+# ============================================
+aug:
+  name: xray_1  # pro-cv에서 지원하는 augmentation 이름
+
+# ============================================
+# Training: train_kfold.py와 동일
+# ============================================
+train:
+  batch_size: 2      # train_kfold.py: batch_size=2
+  epochs: 60         # train_kfold.py: epochs=60
+  val_every: 1       # 매 epoch validation
+
+# ============================================
+# Scheduler: Warmup + CosineAnnealing
+# ============================================
+scheduler:
+  name: cosine       # train_kfold.py는 warmup+cosine 사용
+  # step / multistep
+  step_size: 10
+  gamma: 0.1
+  milestones: null
+  # cosine / warm restart
+  min_lr: 1e-6
+  t_max: null        # None이면 epochs 사용
+  t0: 10
+  t_mult: 2
+  # onecycle
+  max_lr: null
+  pct_start: 0.3
+  div_factor: 25.0
+  final_div_factor: 1e4
+  # plateau
+  patience: 10       # train_kfold.py: patience=10
+  factor: 0.5
+  plateau_mode: max
+
+# ============================================
+# Model: HRNet-W48 + Simple Head (OCR 없음)
+# ============================================
+model:
+  name: hrnet_v2
+  pretrained: true
+  backbone: hrnet_w48  # train_kfold.py: hrnet_w48
+  use_ocr: false       # Simple Head 사용 (OCR 없음)
+  dropout: 0.1
+
+# ============================================
+# Inference 설정
+# ============================================
+infer:
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 1024   # train_kfold.py: img_size=1024
+  output_size: 2048
+
+# ============================================
+# TTA 설정
+# ============================================
+tta:
+  enabled: true
+  hflip: true
+  vflip: false
+  scales: [1024]     # 1024 해상도
+  average: logits
