@@ -29,6 +29,9 @@ import argparse
 from omegaconf import OmegaConf
 from utils.TTA import predict_with_tta
 import utils.preprocessing as Pre
+import importlib
+from collections import OrderedDict
+
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -59,7 +62,78 @@ if not os.path.isfile(ckpt_path):
     raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
 
-model = torch.load(ckpt_path)
+def build_model_from_cfg(full_cfg):
+    """
+    train.py에서 쓰던 방식과 동일하게 모델을 생성해야 함.
+    예: src/models/<model_name>.py 안의 build_model(num_classes, pretrained)
+    """
+    model_name = str(full_cfg.model.name)
+    pretrained = bool(getattr(full_cfg.model, "pretrained", False))
+    num_classes = len(CLASSES)
+
+    module = importlib.import_module(f"src.models.{model_name}")
+    if not hasattr(module, "build_model"):
+        raise AttributeError(f"src/models/{model_name}.py must define build_model(num_classes, pretrained, **kwargs)")
+    return module.build_model(num_classes=num_classes, pretrained=pretrained)
+
+
+def _extract_state_dict(loaded):
+    # dict 안에 state_dict가 들어있는 경우
+    if isinstance(loaded, dict):
+        if "state_dict" in loaded and isinstance(loaded["state_dict"], dict):
+            return loaded["state_dict"]
+        if "model_state_dict" in loaded and isinstance(loaded["model_state_dict"], dict):
+            return loaded["model_state_dict"]
+        # dict 자체가 state_dict인 경우(키가 파라미터명이고 값이 텐서)
+        if len(loaded) > 0 and all(torch.is_tensor(v) for v in loaded.values()):
+            return loaded
+    return None
+
+
+def _strip_prefix(sd, prefix: str):
+    keys = list(sd.keys())
+    if keys and all(k.startswith(prefix) for k in keys):
+        out = OrderedDict()
+        for k, v in sd.items():
+            out[k[len(prefix):]] = v
+        return out
+    return sd
+
+
+def load_model_from_ckpt_state_dict(ckpt_path: str, full_cfg, device: torch.device):
+    loaded = torch.load(ckpt_path, map_location="cpu")
+
+    # (호환) 혹시 예전 방식(모델 객체) 저장이면 그대로 처리
+    if isinstance(loaded, nn.Module):
+        return loaded.to(device)
+
+    # (호환) dict 안에 model 객체가 들어있는 경우
+    if isinstance(loaded, dict) and "model" in loaded and isinstance(loaded["model"], nn.Module):
+        return loaded["model"].to(device)
+
+    sd = _extract_state_dict(loaded)
+    if sd is None:
+        raise ValueError(f"Checkpoint is not a supported state_dict format: {type(loaded)}")
+
+    sd = _strip_prefix(sd, "module.")
+    sd = _strip_prefix(sd, "model.")
+
+    model = build_model_from_cfg(full_cfg).to(device)
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+
+    if missing or unexpected:
+        print("[WARN] load_state_dict(strict=False) 결과:")
+        if missing:
+            print("  - Missing keys:", missing[:20], ("..." if len(missing) > 20 else ""))
+        if unexpected:
+            print("  - Unexpected keys:", unexpected[:20], ("..." if len(unexpected) > 20 else ""))
+
+    return model
+
+
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = load_model_from_ckpt_state_dict(ckpt_path, FULL_CFG, device)
 
 IMAGE_ROOT = FULL_CFG.data.image_root
 
@@ -190,8 +264,11 @@ class XRayInferenceDataset(Dataset):
         return image, image_name
     
 
-def test(model, data_loader, thr=0.5):
-    model = model.cuda()
+def test(model, data_loader, thr=0.5, device=None):
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    model = model.to(device)
     model.eval()
 
     rles = []
@@ -200,7 +277,7 @@ def test(model, data_loader, thr=0.5):
         n_class = len(CLASSES)
 
         for step, (images, image_names) in tqdm(enumerate(data_loader), total=len(data_loader)):
-            images = images.cuda()    
+            images = images.to(device, non_blocking=True)    
             outputs = predict_with_tta(model, images, TTA_CFG)
             
             outputs = F.interpolate(outputs, size=(CFG.output_size, CFG.output_size), mode="bilinear")
@@ -239,7 +316,7 @@ def main():
         drop_last=False
     )
 
-    rles, filename_and_class = test(model, test_loader, thr = CFG.thr)
+    rles, filename_and_class = test(model, test_loader, thr=CFG.thr, device=device)
 
 
     classes, filename = zip(*[x.split("_") for x in filename_and_class])

@@ -232,9 +232,24 @@ def load_model(model_name: str, num_classes: int, pretrained: bool):
     return module.build_model(num_classes=num_classes, pretrained=pretrained)
 
 
-def save_model(model, file_name, save_dir):
+def save_model(model, file_name, save_dir, cfg=None, epoch=None, best_dice=None):
+    os.makedirs(save_dir, exist_ok=True)
     output_path = os.path.join(save_dir, file_name)
-    torch.save(model, output_path)
+
+    # DataParallel/DDP 대응
+    state_dict = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
+
+    ckpt = {
+        "state_dict": state_dict,
+        "epoch": epoch,
+        "best_dice": best_dice,
+        # 선택: 나중에 어떤 모델이었는지 추적용
+        "model_name": getattr(getattr(cfg, "model", None), "name", None) if cfg is not None else None,
+        "num_classes": 29,  # 너희 클래스 수 고정이면 이렇게 박아도 됨
+    }
+    
+    torch.save(ckpt, output_path)
+    print(f"[Saved] {output_path}")
 
 
 def validation(epoch, model, data_loader, criterion, thr=0.5, wandb_run=None, global_step=None):
@@ -390,7 +405,7 @@ def train(model, data_loader, val_loader, criterion, optimizer, scheduler,
                 best_dice = dice
 
                 ckpt_name = f"{exp_name}.pth"
-                save_model(model, file_name = ckpt_name, save_dir=saved_dir)
+                save_model(model, "Unet_EfficientNetb0_exp1.pth", "checkpoints", cfg=cfg, epoch=epoch+1, best_dice=best_dice)
                 
                 if wandb_run is not None:
                     wandb_run.log({"val/best_dice": float(best_dice)}, step=int(global_step))
