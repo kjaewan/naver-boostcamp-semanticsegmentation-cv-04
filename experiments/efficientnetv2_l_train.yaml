@@ -1,0 +1,92 @@
+# UnetPlusPlus + EfficientNetV2-L 학습 및 검증용 config
+
+exp:
+  name: UnetPlusPlus_tu-tf_efficientnetv2_l
+  wandb:
+    enabled: false
+    project: cv_domain_project2
+    entity: null
+    tags: ["unetplusplus", "efficientnetv2_l"]
+    notes: ""
+    mode: online
+    log_every: 10
+    watch: false
+    watch_log_freq: 100
+    log_ckpt: false
+
+data:
+  fold: 0
+  split_dir: ./data/splits
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
+
+loss:
+  name: bce
+  pos_weight: null
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+  mix_weight: 0.5
+  boundary_kernel: 3
+  boundary_main_weight: 0.5
+  boundary_loss_type: bce
+  tversky_alpha: 0.7
+  tversky_beta: 0.3
+  tversky_gamma: 0.75
+  hd_kernel: 3
+  hd_max_dist: 10
+  hd_power: 2
+  hd_threshold: 0.5
+  hd_main_weight: 0.5
+
+optimizer:
+  name: adam
+  lr: 1e-4
+  weight_decay: 1e-6
+  momentum: 0.9
+
+preprocess:
+  name: resize
+
+aug:
+  name: base
+
+train:
+  batch_size: 4
+  epochs: 50
+  val_every: 1
+
+scheduler:
+  name: cosine
+  step_size: 10
+  gamma: 0.1
+  milestones: null
+  min_lr: 1e-6
+  t_max: null
+  t0: 10
+  t_mult: 2
+  max_lr: null
+  pct_start: 0.3
+  div_factor: 25.0
+  final_div_factor: 1e4
+  patience: 3
+  factor: 0.5
+  plateau_mode: max
+
+model:
+  name: unetplusplus
+  pretrained: true
+
+infer:
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 1024
+  output_size: 2048
+
+tta:
+  enabled: true
+  hflip: true
+  vflip: false
+  scales: [960, 1024, 1088]
+  average: logits
+
