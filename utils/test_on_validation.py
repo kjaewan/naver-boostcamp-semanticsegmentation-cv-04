@@ -1,17 +1,17 @@
 ##############################
-#config 파일 불러와서 validation에 대한 CSV파일 생성.
-#여기서 생성한 CSV파일은 calc_metric_by_CSV.py에서 입력으로 활용
+# config 파일 불러와서 validation에 대한 CSV파일 생성.
+# 여기서 생성한 CSV파일은 calc_metric_by_CSV.py에서 입력으로 활용
 ##############################
 
 import os
-import json
 import argparse
+import importlib
+from collections import OrderedDict
 
 import cv2
 import numpy as np
 import pandas as pd
 from tqdm.auto import tqdm
-import albumentations as A
 
 import torch
 import torch.nn.functional as F
@@ -34,6 +34,7 @@ def load_cfg(args):
     cfg = OmegaConf.load(args.config)
     OmegaConf.resolve(cfg)
     return cfg
+
 
 ARGS = parse_args()
 FULL_CFG = load_cfg(ARGS)
@@ -85,7 +86,6 @@ def load_val_list_from_split_dir(split_dir: str, fold: int):
 
     split_df = pd.read_csv(split_csv)
 
-    # 필수 컬럼 체크
     required_cols = {"split", "image_rel"}
     missing = required_cols - set(split_df.columns)
     if missing:
@@ -115,9 +115,6 @@ class XRayValInferenceDataset(Dataset):
 
     def __getitem__(self, idx):
         rel_or_name = self.filenames[idx]
-
-        # If split json stores only basename, join directly.
-        # If it stores relative path, join also works.
         image_path = os.path.join(self.image_root, rel_or_name)
 
         image = cv2.imread(image_path)
@@ -133,62 +130,116 @@ class XRayValInferenceDataset(Dataset):
         image = image.transpose(2, 0, 1)
         image = torch.from_numpy(image).float()
 
-        # Keep original filename field for CSV id creation
         return image, rel_or_name
 
 
 # -----------------------------
-# Model load helper
+# Model build + checkpoint load (state_dict 지원)
 # -----------------------------
-def load_model_from_ckpt(ckpt_path: str, device: torch.device):
-    loaded = torch.load(ckpt_path, map_location=device)
+def build_model_from_cfg(cfg):
+    """
+    학습 때와 동일한 방식으로 모델을 생성해야 함.
+    - src/models/<cfg.model.name>.py 안에 build_model(num_classes, pretrained) 존재 가정
+    """
+    model_name = str(cfg.model.name)
+    pretrained = bool(getattr(cfg.model, "pretrained", False))
+    num_classes = len(CLASSES)
 
-    # Case 1) Entire model was saved
+    module = importlib.import_module(f"src.models.{model_name}")
+    if not hasattr(module, "build_model"):
+        raise AttributeError(f"src/models/{model_name}.py must define build_model(num_classes, pretrained, **kwargs)")
+    
+    kwargs = {}
+    for k, v in cfg.model.items():
+        if k == "name":
+            continue
+        kwargs[k] = v
+
+
+    return module.build_model(num_classes=num_classes, **kwargs)
+
+
+def _extract_state_dict(loaded):
+    """
+    지원:
+      - {"state_dict": ...}
+      - {"model_state_dict": ...}
+      - dict 자체가 state_dict (키=파라미터명, 값=tensor)
+      - (호환) 모델 객체 저장
+    """
+    if isinstance(loaded, dict):
+        if "state_dict" in loaded and isinstance(loaded["state_dict"], dict):
+            return loaded["state_dict"]
+        if "model_state_dict" in loaded and isinstance(loaded["model_state_dict"], dict):
+            return loaded["model_state_dict"]
+        if len(loaded) > 0 and all(torch.is_tensor(v) for v in loaded.values()):
+            return loaded
+    return None
+
+
+def _strip_prefix(sd, prefix: str):
+    keys = list(sd.keys())
+    if keys and all(k.startswith(prefix) for k in keys):
+        out = OrderedDict()
+        for k, v in sd.items():
+            out[k[len(prefix):]] = v
+        return out
+    return sd
+
+
+def load_model_from_ckpt(ckpt_path: str, device: torch.device, cfg):
+    loaded = torch.load(ckpt_path, map_location="cpu")
+
+    # (호환) Entire model saved
     if isinstance(loaded, torch.nn.Module):
         return loaded.to(device)
 
-    # Case 2) dict with "model" as nn.Module
+    # (호환) dict with "model" as nn.Module
     if isinstance(loaded, dict) and "model" in loaded and isinstance(loaded["model"], torch.nn.Module):
         return loaded["model"].to(device)
 
-    # state_dict-only is not supported here without model definition
-    if isinstance(loaded, dict) and ("state_dict" in loaded or "model_state_dict" in loaded):
-        raise ValueError(
-            "Checkpoint looks like state_dict 형태입니다.\n"
-            "이 스크립트는 torch.save(model, ...) 형태(모델 전체 저장)를 기준으로 작성되었습니다.\n"
-            "state_dict 저장이라면, 모델 생성 코드 + load_state_dict 로직을 추가해야 합니다."
-        )
+    # ✅ state_dict
+    sd = _extract_state_dict(loaded)
+    if sd is None:
+        raise ValueError(f"Unsupported checkpoint object: {type(loaded)}")
 
-    raise ValueError(f"Unsupported checkpoint object: {type(loaded)}")
+    sd = _strip_prefix(sd, "module.")
+    sd = _strip_prefix(sd, "model.")
+
+    model = build_model_from_cfg(cfg).to(device)
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+
+    if missing or unexpected:
+        print("[WARN] load_state_dict(strict=False):")
+        if missing:
+            print("  - Missing keys:", missing[:20], ("..." if len(missing) > 20 else ""))
+        if unexpected:
+            print("  - Unexpected keys:", unexpected[:20], ("..." if len(unexpected) > 20 else ""))
+
+    return model
 
 
 # -----------------------------
 # Inference
 # -----------------------------
 @torch.no_grad()
-def infer_to_csv(model, loader, output_size: int, thr: float):
+def infer_to_csv(model, loader, output_size: int, thr: float, device: torch.device):
     model.eval()
 
     rles = []
     filename_and_class = []
 
     for images, image_names in tqdm(loader, total=len(loader)):
-        images = images.cuda(non_blocking=True)
+        images = images.to(device, non_blocking=True)
 
-        # logits: [B, C, h, w]
         outputs = model(images)
 
-        if isinstance(outputs, (dict,)):
+        if isinstance(outputs, dict):
             outputs = outputs.get("out", next(iter(outputs.values())))
         elif isinstance(outputs, (list, tuple)):
-            outputs = outputs[0]  # first is usually main logits
-        # now outputs should be a Tensor
-        outputs = F.interpolate(outputs, size=output_size, mode="bilinear", align_corners=False)
+            outputs = outputs[0]
 
-        outputs = F.interpolate(
-            outputs, size=(output_size, output_size),
-            mode="bilinear", align_corners=False
-        )
+        outputs = F.interpolate(outputs, size=(output_size, output_size), mode="bilinear", align_corners=False)
 
         probs = torch.sigmoid(outputs)
         preds = (probs > thr).detach().cpu().numpy().astype(np.uint8)
@@ -213,9 +264,8 @@ def infer_to_csv(model, loader, output_size: int, thr: float):
 # Main
 # -----------------------------
 def main():
-    # Read from yaml
     split_dir = FULL_CFG.data.split_dir
-    fold = FULL_CFG.data.fold
+    fold = int(FULL_CFG.data.fold)
 
     infer_cfg = FULL_CFG.infer
     batch_size = int(infer_cfg.batch_size)
@@ -224,7 +274,7 @@ def main():
     input_size = int(infer_cfg.input_size)
     output_size = int(infer_cfg.output_size)
 
-    image_root = "data/train/DCM"
+    image_root = str(getattr(FULL_CFG.data, "image_root", "data/train/DCM"))
 
     # Checkpoint
     ckpt_path = os.path.join("checkpoints", f"{FULL_CFG.exp.name}.pth")
@@ -244,7 +294,6 @@ def main():
         input_size=input_size,
     )
 
-
     ds = XRayValInferenceDataset(image_root=image_root, filenames=val_files, transforms=pre_tf)
 
     loader = DataLoader(
@@ -257,8 +306,8 @@ def main():
     )
 
     # Load model and infer
-    model = load_model_from_ckpt(ckpt_path, device).cuda()
-    df = infer_to_csv(model, loader, output_size=output_size, thr=thr)
+    model = load_model_from_ckpt(ckpt_path, device, cfg=FULL_CFG)
+    df = infer_to_csv(model, loader, output_size=output_size, thr=thr, device=device)
 
     out_path = f"val_output_{FULL_CFG.exp.name}_fold{fold}.csv"
     df.to_csv(out_path, index=False)
