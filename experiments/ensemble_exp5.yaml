@@ -1,0 +1,151 @@
+exp:
+  name: ensemble_val_exp5
+
+data:
+  fold: 0
+  split_dir: ./data/splits
+  image_root: ./data/train/DCM
+  test_image_root: ./data/test/DCM
+
+# 기본값(각 모델 항목에 없을 때 fallback)
+preprocess:
+  name: clahe_border_mask_resize
+
+model:
+  pretrained: true   # 기본값(fallback)
+
+infer:
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 512     # fallback
+  output_size: 2048
+
+tta:
+  average: logits     # logits or prob
+
+ensemble:
+  device: cuda
+  amp: true
+
+  #base 모델별 설정
+  base_models:
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold0.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: simple
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]        # 예: [0.9, 1.0, 1.1]
+        average: logits      # (이 모델의 TTA 내부 평균: logits/prob)
+
+
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold1.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: simple
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]        # 예: [0.9, 1.0, 1.1]
+        average: logits      # (이 모델의 TTA 내부 평균: logits/prob)
+
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold2.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: simple
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]        # 예: [0.9, 1.0, 1.1]
+        average: logits      # (이 모델의 TTA 내부 평균: logits/prob)
+
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold3.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: simple
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]        # 예: [0.9, 1.0, 1.1]
+        average: logits      # (이 모델의 TTA 내부 평균: logits/prob)
+
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold4.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: simple
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]        # 예: [0.9, 1.0, 1.1]
+        average: logits      # (이 모델의 TTA 내부 평균: logits/prob)
+
+
+
+    - name: unetplusplus
+      ckpt: ./checkpoints/UnetPlusPlus_tu-tf_efficientnetv2_l.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: remap
+      tta:
+        enabled: true
+        hflip: true
+        vflip: false
+        scales: [1.0]
+        average: logits  
+
+  # ROI update strength
+  alpha_finger: 1.0
+  alpha_carpel: 1.0
+
+  # ROI bbox 추출 파라미터
+  roi_bbox_size: 512 #base앙상블 pred할때 이 사이즈로 resize한 후 거기서 bbox 추출
+  roi_thr: 0.25
+  roi_margin_px: 0
+  roi_min_area: 200
+  roi_min_size: 16
+
+  # ROI 사용 여부
+  use_finger: true
+  use_carpel: true
+
+  # ROI 모델 설정(둘 다 Unet_EfficientNetb0 고정, 하지만 preprocess/input_size는 별도 가능)
+  finger:
+    model_name: hrnet_v2
+    ckpt: ./checkpoints/hrnet_exp0_finger.pth
+    input_size: 512
+    preprocess:
+      name: clahe_resize
+    load_mode: simple
+
+  carpel:
+    model_name: hrnet_v2
+    ckpt: ./checkpoints/hrnet_exp0_carpel.pth
+    input_size: 512
+    preprocess:
+      name: resize
+    load_mode: simple
+
+  # bbox 시각화(옵션) - CLI에서 --bbox_vis 켰을 때만 사용
+  bbox_vis_dir: ./bbox_vis/ensemble_val_exp
+  bbox_vis_max: 50
+  bbox_vis_only_present: false
+
+  # out_csv: ./val_output_ensemble_fold0.csv

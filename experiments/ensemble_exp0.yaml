@@ -29,17 +29,19 @@ ensemble:
 
   #base 모델별 설정
   base_models:
-    - name: memberA_base_model_name
-      ckpt: ./checkpoints/memberA_base.pt
-      input_size: 512
-      preprocess:
-        name: clahe_border_mask_resize
-
-    - name: memberB_base_model_name
-      ckpt: ./checkpoints/memberB_base.pt
-      input_size: 768
+    - name: hrnet_v2
+      ckpt: ./checkpoints/best_hrnet_fold0.pth
+      input_size: 1024
       preprocess:
         name: resize
+      load_mode: simple
+
+    - name: unetplusplus
+      ckpt: ./checkpoints/UnetPlusPlus_tu-tf_efficientnetv2_l.pth
+      input_size: 1024
+      preprocess:
+        name: resize
+      load_mode: remap
 
   # ROI update strength
   alpha_finger: 1.0
@@ -53,23 +55,25 @@ ensemble:
   roi_min_size: 16
 
   # ROI 사용 여부
-  use_finger: true
-  use_carpel: true
+  use_finger: false
+  use_carpel: false
 
   # ROI 모델 설정(둘 다 Unet_EfficientNetb0 고정, 하지만 preprocess/input_size는 별도 가능)
   finger:
-    model_name: Unet_EfficientNetb0
+    model_name: hrnet_v2
     ckpt: ./checkpoints/Unet_EfficientNetb0_exp1_finger.pth
     input_size: 512
     preprocess:
       name: clahe
+    load_mode: simple
 
   carpel:
-    model_name: Unet_EfficientNetb0
+    model_name: hrnet_v2
     ckpt: ./checkpoints/Unet_EfficientNetb0_exp1_carpel.pth
     input_size: 512
     preprocess:
       name: base
+    load_mode: simple
 
   # bbox 시각화(옵션) - CLI에서 --bbox_vis 켰을 때만 사용
   bbox_vis_dir: ./bbox_vis/ensemble_val_exp
