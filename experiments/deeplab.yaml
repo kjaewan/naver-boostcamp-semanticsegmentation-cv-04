@@ -1,0 +1,88 @@
+# experiments/DeepLabV3P_EffV2M_768.yaml
+
+exp:
+  # 체크포인트 파일명이 checkpoints/<exp.name>.pth 로 만들어지는 구조라면
+  # exp.name이 곧 파일명 prefix가 됩니다.
+  name: DeepLabV3P_EffV2M_768_AugPlus_fold0_best
+
+  wandb:
+    enabled: true
+    project: Hand_Bone_DeepLab
+    entity: null
+    tags: ["deeplabv3plus", "effv2m", "768"]
+    notes: ""
+    mode: online
+    log_every: 10
+    watch: false
+    watch_log_freq: 100
+    log_ckpt: false
+
+
+data:
+  fold: 0
+  split_dir: ./data/splits   # 당신 split_fold{fold}.csv 있는 경로로 수정
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
+
+  # (선택) 팀원이 쓰던 저장 경로를 남겨두고 싶으면 적어두기
+  #saved_dir: /data/ephemeral/home/KDY/code/Deeplab/checkpoints
+
+
+preprocess:
+  # 당신 Pre.build_preprocess에서 지원하는 name으로 맞추세요.
+  # (ex) "resize", "clahe_resize", "clahe_border_mask_resize" 등
+  name: resize
+
+
+model:
+  # 중요: 이 값은 "모델 타입 문자열"이 아니라
+  # src/models/<여기>.py 모듈명을 의미합니다.
+  # 예: src/models/deeplabv3plus_smp.py 가 있다면 아래처럼.
+  name: deeplab
+
+  # 팀원 CFG 매핑
+  pretrained: true                 # encoder_weights = "imagenet" -> pretrained true로 대응
+  encoder_name: tu-tf_efficientnetv2_m
+
+
+loss:
+  name: bce
+  pos_weight: null
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+  mix_weight: 0.5
+
+
+optimizer:
+  name: adamw
+  lr: 3e-4
+  weight_decay: 1e-6
+  momentum: 0.9
+
+
+train:
+  batch_size: 4
+  epochs: 40
+  val_every: 1
+  num_workers: 4
+
+
+scheduler:
+  # 팀원 CFG의 T_0, T_mult, eta_min 매핑
+  name: cosine_warm_restarts
+  T_0: 10
+  T_mult: 2
+  eta_min: 1e-6
+
+
+infer:
+  # validation csv 뽑는 스크립트에서 읽는 값들
+  batch_size: 4
+  num_workers: 4
+  thr: 0.5
+  input_size: 768
+  output_size: 2048
+
+
+tta:
+  average: logits

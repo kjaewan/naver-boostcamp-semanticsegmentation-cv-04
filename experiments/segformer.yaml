@@ -1,0 +1,84 @@
+
+# experiments/exp_segformer.yaml
+
+exp:
+  name: SegFormer_B3_768_Mix_fold0_best
+
+
+data:
+  fold: 0               
+  split_dir: ./data/splits
+  image_root: ./data/train/DCM
+  label_root: ./data/train/outputs_json
+
+
+model:
+  name: segformer           
+  #model_name: nvidia/mit-b3  
+  pretrained: true
+  
+
+  #saved_dir: "/data/ephemeral/home/KDY/code/Segformer/codes/checkpoints/"
+  #ckpt_name: "SegFormer_B3_768_Mix_fold0_best.pt" 
+
+
+loss:
+  name: bce_dice
+  pos_weight: null
+  focal_alpha: null
+  focal_gamma: null
+  mix_weight: 0.5            # BCE 0.5 + Dice 0.5
+
+
+optimizer:
+  name: adamw
+  lr: 6e-5
+  weight_decay: 1e-3
+
+
+scheduler:
+  name: cosine_warm_restart 
+  t0: 10
+  t_mult: 2
+  min_lr: 1e-6
+  
+
+  step_size: 10
+  gamma: 0.1
+  pct_start: 0.3
+  div_factor: 25.0
+  final_div_factor: 1e4
+  patience: 5
+  factor: 0.5
+  plateau_mode: max
+
+
+preprocess:
+  name: resize
+aug:
+  name: xray_1    
+
+
+train:
+  #img_size: 768   # Notebook 설정: 768px
+  batch_size: 8   # Notebook 설정: 8
+  epochs: 60      # Notebook: 40 (초기) + 20 (Resume) = 60
+  val_every: 1
+  num_workers: 4
+
+
+infer:
+  #img_size: 768
+  batch_size: 4
+  num_workers: 4
+  thr: 0.5
+  input_size: 768
+  output_size: 2048
+  
+
+tta:
+  enabled: true
+  hflip: true     
+  vflip: false
+  scales: [768]
+  average: logits

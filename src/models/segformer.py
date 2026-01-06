@@ -49,7 +49,7 @@ class SegFormerWrapper(nn.Module):
 
 
 def build_model(
-    num_classes: int,
+    num_classes: int = 29,
     pretrained: bool = True,
     model_name: str = "nvidia/mit-b0",
     **kwargs

@@ -3,7 +3,7 @@ import segmentation_models_pytorch as smp
 
 
 def build_model(
-    num_classes: int,
+    num_classes: int = 29,
     pretrained: bool = True,
     encoder_name: str = "tu-tf_efficientnetv2_m",
     **kwargs
