@@ -1,0 +1,39 @@
+# inference_test.yaml - kfold 체크포인트 테스트용
+# 사용법: 
+#   - Inference: python baseline/inference_with_TTA.py --config experiments/inference_test.yaml
+#   - Validation: python -m utils.test_on_validation --config experiments/inference_test.yaml
+
+exp:
+  name: best_hrnet_fold0  # 확장자 없이 (자동 탐색: .pt/.pth)
+
+data:
+  image_root: ./data/train/DCM  # validation용 train 경로
+  label_root: ./data/train/outputs_json
+  split_dir: ./data/splits
+  fold: 0
+
+# Model 설정 (test_on_validation.py에서 필요)
+model:
+  name: hrnet_v2
+  pretrained: false  # 체크포인트 로드할 거라 false
+  backbone: hrnet_w48
+  use_ocr: false
+  dropout: 0.1
+
+preprocess:
+  name: resize
+
+infer:
+  checkpoint_dir: ./checkpoints
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 1024
+  output_size: 2048
+
+tta:
+  enabled: true
+  hflip: true
+  vflip: false
+  scales: [1024]
+  average: logits
