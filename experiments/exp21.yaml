@@ -87,7 +87,9 @@ scheduler:
   plateau_mode: max
 
 model:
-  name: Unet_EfficientNetb0
+  #name: Unet_EfficientNetb0
+  #name : deeplabv3+_resnet50
+  name: fcn_resnet50
   pretrained: true
 
 
