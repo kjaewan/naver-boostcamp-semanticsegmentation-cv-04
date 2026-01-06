@@ -88,6 +88,7 @@ def build_model(
         pretrained: ImageNet pretrained 사용 여부
         backbone: 백본 종류 (hrnet_w18 / w32 / w48)
     """
+    print(f"[HRNet build_model] pretrained={pretrained}, backbone={backbone}, num_classes={num_classes}")
     backbone_map = {
         "hrnet_w18": "hrnet_w18",
         "hrnet_w32": "hrnet_w32", 

@@ -1,6 +1,6 @@
 #train.py 관련
 exp:
-  name: hrnet_v2_w48
+  name: best_hrnet_fold0
   wandb:
     enabled: true
     project: cv_domain_project2
@@ -75,7 +75,7 @@ scheduler:
 
 model:
   name: hrnet_v2
-  pretrained: true
+  pretrained: false
   backbone: hrnet_w48   # hrnet_w18, hrnet_w32, hrnet_w48
   use_ocr: false        # Object Contextual Representations
   dropout: 0.1

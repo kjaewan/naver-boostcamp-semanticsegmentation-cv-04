@@ -188,6 +188,7 @@ def _strip_prefix(sd, prefix: str):
 
 
 def load_model_from_ckpt(ckpt_path: str, device: torch.device, cfg):
+    
     loaded = torch.load(ckpt_path, map_location="cpu")
 
     # (호환) Entire model saved
@@ -257,6 +258,10 @@ def infer_to_csv(model, loader, output_size: int, thr: float, device: torch.devi
         "class": classes,
         "rle": rles,
     })
+
+    probs = torch.sigmoid(outputs)
+    print("probs min/max:", probs.min().item(), probs.max().item())
+    print("pred positive ratio:", (probs > thr).float().mean().item())
     return df
 
 
