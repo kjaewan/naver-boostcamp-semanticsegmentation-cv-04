@@ -65,6 +65,7 @@ import utils.optimizer as Opt
 import utils.scheduler as Sch
 import utils.preprocessing as Pre
 import wandb
+from functools import partial
 
 CLASSES = [
     'finger-1', 'finger-2', 'finger-3', 'finger-4', 'finger-5',
@@ -402,7 +403,7 @@ class BucketBatchSampler(Sampler[List[int]]):
 
 
 #서로 다른 크기의 ROI을 Batch로 합쳐주기 위해 padding해서 사각형으로만듬
-def pad_collate_fn(batch, pad_value_img: float = 0.0, pad_value_mask: float = 0.0):
+def pad_collate_fn(batch, pad_value_img: float = 0.0, pad_value_mask: float = 0.0, pad_divisor: int = 32,):
     """
     batch: list of (image(C, H, W), mask(C, H, W), oh, ow)
     -> images_padded (B, C, Hmax, Wmax), masks_padded, sizes list[(oh,ow)]
@@ -416,6 +417,9 @@ def pad_collate_fn(batch, pad_value_img: float = 0.0, pad_value_mask: float = 0.
         sizes.append((int(oh), int(ow)))
         max_h = max(max_h, int(oh))
         max_w = max(max_w, int(ow))
+
+    max_h = _ceil_to(max_h, pad_divisor)
+    max_w = _ceil_to(max_w, pad_divisor)
 
     # pad to max in this batch (already bucketed, so max should be near bucket size)
     out_imgs = []
@@ -894,7 +898,7 @@ def main():
         batch_sampler=train_batch_sampler,
         num_workers=num_workers,
         pin_memory=True,
-        collate_fn=pad_collate_fn,
+        collate_fn=partial(pad_collate_fn, pad_divisor=pad_divisor),
     )
 
     valid_loader = DataLoader(
@@ -904,7 +908,7 @@ def main():
         num_workers=0,
         pin_memory=True,
         drop_last=False,
-        collate_fn=pad_collate_fn,
+        collate_fn=partial(pad_collate_fn, pad_divisor=pad_divisor),
     )
 
     # model (same num_classes = full channels; we will only compute main loss on subset)
