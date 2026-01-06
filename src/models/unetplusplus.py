@@ -25,6 +25,13 @@ def build_model(
     """
     encoder_weights = "imagenet" if pretrained else None
     
+    print(
+        f"[UnetPlusPlus build_model] pretrained={pretrained}, "
+        f"encoder_name={encoder_name}, encoder_weights={encoder_weights}, "
+        f"num_classes={num_classes}"
+    )
+
+
     base_model = smp.UnetPlusPlus(
         encoder_name=encoder_name,
         encoder_weights=encoder_weights,

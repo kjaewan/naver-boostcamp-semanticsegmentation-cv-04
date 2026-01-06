@@ -219,7 +219,6 @@ def load_model_from_ckpt(ckpt_path: str, device: torch.device, cfg):
 
     return model
 
-
 # -----------------------------
 # Inference
 # -----------------------------

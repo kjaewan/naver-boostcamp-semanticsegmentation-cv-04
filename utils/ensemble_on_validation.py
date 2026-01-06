@@ -5,6 +5,7 @@ import argparse
 import importlib
 from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict, Any
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -93,6 +94,8 @@ def load_val_list_from_split_dir(split_dir: str, fold: int):
 # -----------------------------
 # Dataset (RAW only)
 # -----------------------------
+# 이미지 resize하지 않고 원본raw 이미지 & 원본 크기H,W을 그대로 반환
+# (앙상블하는 모델 단위로 전처리 수행하기 위해)
 class XRayValDatasetRaw(Dataset):
     """
     return:
@@ -128,71 +131,203 @@ def collate_fn_raw(batch):
 
 
 # -----------------------------
-# Model build + checkpoint load (state_dict supported)
+# Model build + checkpoint load (state_dict 지원)
 # -----------------------------
-def build_model_by_name(model_name: str, pretrained: bool) -> nn.Module:
+def build_model_from_cfg(cfg_model) -> nn.Module:
+    """
+    학습 때와 동일한 방식으로 모델을 생성해야 함.
+    - src/models/<cfg_model.name>.py 안에 build_model(num_classes, pretrained, **kwargs) 존재 가정
+    - cfg_model 에는 최소한 name 이 있어야 함
+    - 그 외 필드는 build_model(**kwargs)로 그대로 전달
+    """
+    model_name = str(cfg_model.name)
+    num_classes = len(CLASSES)
+
     module = importlib.import_module(f"src.models.{model_name}")
     if not hasattr(module, "build_model"):
-        raise AttributeError(f"src/models/{model_name}.py must define build_model(num_classes, pretrained, **kwargs)")
-    return module.build_model(num_classes=len(CLASSES), pretrained=pretrained)
+        raise AttributeError(
+            f"src/models/{model_name}.py must define build_model(num_classes, pretrained, **kwargs)"
+        )
+
+    # OmegaConf / dict 모두 대응
+    # 주의: ensemble 설정에서 모델 build와 무관한 키들은 제외
+    IGNORE_KEYS = {"name", "ckpt", "input_size", "preprocess", "preprocess_name", "load_mode"}
+
+    kwargs = {}
+    if hasattr(cfg_model, "items"):
+        for k, v in cfg_model.items():
+            if k in IGNORE_KEYS:
+                continue
+            kwargs[k] = v
+    else:
+        # fallback: object with attributes
+        for k in dir(cfg_model):
+            if k.startswith("_") or k == "name":
+                continue
+            kwargs[k] = getattr(cfg_model, k)
+
+    # build_model signature는 각 모델 파일에서 책임
+    # 대부분 구현이 build_model(num_classes, pretrained, **kwargs)를 기대하므로
+    # cfg_model에 pretrained가 없으면 기본값 False로라도 항상 넣어준다.
+    if "pretrained" not in kwargs:
+        kwargs["pretrained"] = bool(getattr(cfg_model, "pretrained", False))
+
+    return module.build_model(num_classes=num_classes, **kwargs)
 
 
-def _strip_prefix_if_present(state_dict: Dict[str, Any], prefix: str) -> Dict[str, Any]:
-    if not any(k.startswith(prefix) for k in state_dict.keys()):
-        return state_dict
-    return {k[len(prefix):]: v for k, v in state_dict.items() if k.startswith(prefix)}
+def _extract_state_dict(loaded):
+    """
+    지원:
+      - {"state_dict": ...}
+      - {"model_state_dict": ...}
+      - dict 자체가 state_dict (키=파라미터명, 값=tensor)
+      - (호환) 모델 객체 저장
+    """
+    if isinstance(loaded, dict):
+        if "state_dict" in loaded and isinstance(loaded["state_dict"], dict):
+            return loaded["state_dict"]
+        if "model_state_dict" in loaded and isinstance(loaded["model_state_dict"], dict):
+            return loaded["model_state_dict"]
+        if len(loaded) > 0 and all(torch.is_tensor(v) for v in loaded.values()):
+            return loaded
+    return None
 
 
-def _looks_like_state_dict(obj: Any) -> bool:
-    if not isinstance(obj, dict) or len(obj) == 0:
-        return False
-    some_key = next(iter(obj.keys()))
-    if not isinstance(some_key, str):
-        return False
-    some_val = obj[some_key]
-    return torch.is_tensor(some_val) or isinstance(some_val, (dict,))
+def _strip_prefix(sd, prefix: str):
+    keys = list(sd.keys())
+    if keys and all(k.startswith(prefix) for k in keys):
+        out = OrderedDict()
+        for k, v in sd.items():
+            out[k[len(prefix):]] = v
+        return out
+    return sd
+
+
+def _count_prefix(sd, prefix: str) -> int:
+    return sum(1 for k in sd.keys() if k.startswith(prefix))
+
+
+def _maybe_strip_prefix(sd, prefix: str, ratio_thr: float = 0.8):
+    """
+    keys 중 prefix로 시작하는 비율이 ratio_thr 이상이면 prefix를 strip.
+    (all(...) 조건보다 현실적인 방식)
+    """
+    keys = list(sd.keys())
+    if not keys:
+        return sd
+    n = len(keys)
+    c = _count_prefix(sd, prefix)
+    if c / n >= ratio_thr:
+        out = OrderedDict()
+        for k, v in sd.items():
+            if k.startswith(prefix):
+                out[k[len(prefix):]] = v
+            else:
+                out[k] = v
+        return out
+    return sd
+
+
+def _maybe_add_prefix(sd, prefix: str):
+    out = OrderedDict()
+    for k, v in sd.items():
+        out[prefix + k] = v
+    return out
+
+
+def remap_state_dict_to_model(sd, model):
+    """
+    checkpoint state_dict key를 현재 model.state_dict() key에 맞게 자동 보정.
+    - DDP의 'module.' 제거
+    - wrapper의 'model.' 유무 맞추기
+    """
+    model_keys = list(model.state_dict().keys())
+
+    def model_expects(prefix: str) -> bool:
+        return any(k.startswith(prefix) for k in model_keys)
+
+    def sd_has(prefix: str) -> bool:
+        return any(k.startswith(prefix) for k in sd.keys())
+
+    # 1) 흔한 DDP prefix 제거
+    sd = _maybe_strip_prefix(sd, "module.", ratio_thr=0.5)
+
+    # 2) wrapper prefix('model.') 정렬
+    if model_expects("model.") and not sd_has("model."):
+        sd = _maybe_add_prefix(sd, "model.")
+    elif (not model_expects("model.")) and sd_has("model."):
+        sd = _maybe_strip_prefix(sd, "model.", ratio_thr=0.5)
+
+    return sd
 
 
 def load_model_from_ckpt(
     ckpt_path: str,
     device: torch.device,
-    model_name: str,
-    pretrained: bool,
+    cfg_model,
+    load_mode: str = "auto",
 ) -> nn.Module:
+    """
+    load_mode:
+      - "simple": (첫 번째 방식) prefix가 '전부' 붙어있을 때만 strip (module./model.)
+      - "remap":  (두 번째 방식) prefix strip/add를 모델 키에 맞춰 자동 보정
+      - "auto":   모델명으로 휴리스틱 + remap 안전망
+    """
     loaded = torch.load(ckpt_path, map_location="cpu")
 
-    # 1) entire model
-    if isinstance(loaded, nn.Module):
+    # (호환) Entire model saved
+    if isinstance(loaded, torch.nn.Module):
         return loaded.to(device)
 
-    # 2) dict with nn.Module
-    if isinstance(loaded, dict) and "model" in loaded and isinstance(loaded["model"], nn.Module):
+    # (호환) dict with "model" as nn.Module
+    if isinstance(loaded, dict) and "model" in loaded and isinstance(loaded["model"], torch.nn.Module):
         return loaded["model"].to(device)
 
-    # 3) state_dict variants
-    state_dict = None
-    if isinstance(loaded, dict):
-        for k in ["state_dict", "model_state_dict", "net", "model"]:
-            if k in loaded and _looks_like_state_dict(loaded[k]):
-                state_dict = loaded[k]
-                break
-        if state_dict is None and _looks_like_state_dict(loaded):
-            state_dict = loaded
+    # state_dict
+    sd = _extract_state_dict(loaded)
+    if sd is None:
+        raise ValueError(f"Unsupported checkpoint object: {type(loaded)}")
 
-    if state_dict is None:
-        raise ValueError(f"Unsupported checkpoint object: {type(loaded)} from {ckpt_path}")
+    model_name = str(cfg_model.name)
 
-    state_dict = _strip_prefix_if_present(state_dict, "module.")
-    state_dict = _strip_prefix_if_present(state_dict, "model.")
+    # ---------- select mode ----------
+    mode = str(load_mode).lower()
+    if mode == "auto":
+        # 현재 앙상블 기준
+        # - hrnet_v2: simple 로딩
+        # - UnetPlusPlus_*: remap 로딩
+        if "unetplusplus" in model_name.lower(): #Wrapper사용함
+            mode = "remap"
+        else:
+            mode = "simple"
 
-    model = build_model_by_name(model_name=model_name, pretrained=pretrained)
-    missing, unexpected = model.load_state_dict(state_dict, strict=False)
-    if len(missing) > 0:
-        print(f"[Warn] Missing keys ({len(missing)}): {missing[:10]}{' ...' if len(missing) > 10 else ''}")
-    if len(unexpected) > 0:
-        print(f"[Warn] Unexpected keys ({len(unexpected)}): {unexpected[:10]}{' ...' if len(unexpected) > 10 else ''}")
+    # ---------- build model ----------
+    model = build_model_from_cfg(cfg_model).to(device)
 
-    return model.to(device)
+    # ---------- fix prefixes ----------
+    if mode == "simple":
+        sd = _strip_prefix(sd, "module.")
+        sd = _strip_prefix(sd, "model.")
+    elif mode == "remap":
+        sd = remap_state_dict_to_model(sd, model)
+    else:
+        raise ValueError(f"Unknown load_mode: {load_mode} (use simple/remap/auto)")
+
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+
+    # 보기 좋게 요약 출력
+    if missing or unexpected:
+        print("[WARN] load_state_dict(strict=False):")
+        if missing:
+            print(f"  - Missing keys: {len(missing)} (show first 20)")
+            print("    ", missing[:20], ("..." if len(missing) > 20 else ""))
+        if unexpected:
+            print(f"  - Unexpected keys: {len(unexpected)} (show first 20)")
+            print("    ", unexpected[:20], ("..." if len(unexpected) > 20 else ""))
+    else:
+        print("[OK] load_state_dict: all keys matched!")
+
+    return model
 
 
 # -----------------------------
@@ -713,9 +848,18 @@ def main():
             preprocess_name = str(mcfg.preprocess.name)
 
         pretrained = bool(getattr(mcfg, "pretrained", default_pretrained))
+        # cfg.model.pretrained 같은 fallback 값을 base model cfg에도 주입해
+        # build_model_from_cfg가 pretrained를 항상 전달할 수 있게 함
+        if not hasattr(mcfg, "pretrained"):
+            try:
+                with OmegaConf.open_dict(mcfg):
+                    mcfg.pretrained = pretrained
+            except Exception:
+                pass
 
         tf = Pre.build_preprocess(name=preprocess_name, input_size=input_size)
-        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, model_name=name, pretrained=pretrained)
+        load_mode = str(getattr(mcfg, "load_mode", "auto"))
+        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, cfg_model=mcfg, load_mode=load_mode)
 
         print(f"  - name={name} ckpt={ckpt} input_size={input_size} preprocess={preprocess_name}")
         base_specs.append(BaseModelSpec(
@@ -743,7 +887,8 @@ def main():
         pretrained = bool(getattr(f, "pretrained", default_pretrained))
 
         tf = Pre.build_preprocess(name=preprocess_name, input_size=input_size)
-        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, model_name=model_name, pretrained=pretrained)
+        cfg_model = OmegaConf.create({"name": model_name, "pretrained": pretrained})
+        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, cfg_model=cfg_model, load_mode="auto")
 
         print(f"[Load] finger: model={model_name} ckpt={ckpt} input_size={input_size} preprocess={preprocess_name}")
         finger_spec = ROIModelSpec(model_name=model_name, ckpt=ckpt, input_size=input_size,
@@ -764,7 +909,8 @@ def main():
         pretrained = bool(getattr(c, "pretrained", default_pretrained))
 
         tf = Pre.build_preprocess(name=preprocess_name, input_size=input_size)
-        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, model_name=model_name, pretrained=pretrained)
+        cfg_model = OmegaConf.create({"name": model_name, "pretrained": pretrained})
+        model = load_model_from_ckpt(ckpt_path=ckpt, device=device, cfg_model=cfg_model, load_mode="auto")
 
         print(f"[Load] carpel: model={model_name} ckpt={ckpt} input_size={input_size} preprocess={preprocess_name}")
         carpel_spec = ROIModelSpec(model_name=model_name, ckpt=ckpt, input_size=input_size,
