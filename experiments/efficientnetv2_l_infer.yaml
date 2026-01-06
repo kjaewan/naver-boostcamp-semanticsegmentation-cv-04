@@ -1,0 +1,25 @@
+# UnetPlusPlus + EfficientNetV2-L 추론용 config
+
+exp:
+  name: UnetPlusPlus_tu-tf_efficientnetv2_l  # checkpoint 파일명과 일치해야 함
+
+data:
+  image_root: /home/jaewan/naver/segmentation/test/DCM  # 테스트 이미지 경로
+
+preprocess:
+  name: resize  # resize / clahe_resize / border_mask_resize / clahe_border_mask_resize
+
+infer:
+  batch_size: 2
+  num_workers: 2
+  thr: 0.5
+  input_size: 1024
+  output_size: 2048
+
+tta:
+  enabled: true
+  hflip: true
+  vflip: false
+  scales: [960, 1024, 1088]  # Multi-scale TTA
+  average: logits
+
