@@ -20,8 +20,8 @@
 │  └─ meta_data.xlsx            # (X) gitignore
 ├─ experiments/                 # config(yaml) 및 logs
 │  ├─ logs/                     # validation set에 대한 DICE 결과 저장 (image x label)
-│  ├─ exp.yaml
-│  └─ ensemble_exp.yaml
+│  ├─ exp.yaml                  # 모델 실험 관리 yaml
+│  └─ ensemble_exp.yaml         # 앙상블 실험 관리 yaml
 ├─ src/
 │  ├─ __init__.py
 │  └─ models/                   # train.py에서 불러올 모델 정의 (build_model)
@@ -42,9 +42,10 @@
 │  ├─ scheduler.py              # train.py용 scheduler
 │  ├─ test_on_validation.py     # 체크포인트를 불러와 val set에 대한 pred CSV 저장
 │  ├─ test_on_validation_for_unetpp.py    # 체크포인트를 불러와 val set에 대한 pred CSV 저장 (Wrap적용)
-│  ├─
+│  ├─ ensemble_on_validation.py # valtidation set에 대해 앙상블 진행 후 pred CSV 저장
+│  ├─ ensemble_on_test.py       # test set에 대해 앙상블 진행 후 pred CSV 저장
 │  ├─ TTA.py                    # inference_with_TTA.py용 TTA 모듈
-│  └─ visualize.ipynb
+│  └─ visualize.ipynb           # 예측 결과 시각화
 ├─ .gitignore
 ├─ README.md
 └─ requirements.txt
@@ -155,22 +156,4 @@ Test : preprocessing + TTA 적용
 
 ---
 
-## 🔧 재완 추가된 파일
 
-| 파일 | 설명 |
-|------|------|
-| `baseline/prepare_checkpoint.py` | state_dict 체크포인트를 추론용 형식으로 변환 |
-| `baseline/run_inference.py` | TTA 추론 실행 스크립트 |
-| `experiments/efficientnetv2_l_infer.yaml` | EfficientNetV2-L 추론 설정 파일 |
-
-### 1. 체크포인트 준비
-
-아래 링크에서 `.pth` 파일을 다운로드 받아 `baseline/checkpoints/` 폴더에 넣어주세요.
-
-📥 [UnetPlusPlus_tu-tf_efficientnetv2_l.pth 다운로드](https://drive.google.com/file/d/1Css8iUWO3S6zurhoFFpSOdMroTo2xz5O/view?usp=drive_link)
-
-### 2. 추론 실행
-
-cd baseline
-conda activate seg
-python run_inference.py --config ../experiments/efficientnetv2_l_infer.yaml
