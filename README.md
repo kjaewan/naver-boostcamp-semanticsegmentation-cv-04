@@ -13,17 +13,24 @@
 │  └─ train.py
 ├─ checkpoints/                 # train.py에서 학습 완료된 model(.pth) 저장
 ├─ data/        
-│  ├─ splits/                   # utils.make_split_dataset.py에서 분할한 val/train CSV 저장
+│  ├─ splits/                   # (X) gitignore / utils.make_split_dataset.py에서 분할한 val/train CSV 저장
 │  ├─ test/                     # (X) gitignore
 │  ├─ train/                    # (X) gitignore
+│  ├─ rois/                     # (X) gitignore / utils.ROI_segmentation.get_ROIbbox_from_GT.py에서 생성한 bbox 정보 저장
 │  └─ meta_data.xlsx            # (X) gitignore
 ├─ experiments/                 # config(yaml) 및 logs
 │  ├─ logs/                     # validation set에 대한 DICE 결과 저장 (image x label)
-│  └─ exp.yaml
+│  ├─ exp.yaml
+│  └─ ensemble_exp.yaml
 ├─ src/
 │  ├─ __init__.py
-│  └─ models/                   # train.py에서 불러올 모델 정의
+│  └─ models/                   # train.py에서 불러올 모델 정의 (build_model)
 ├─ utils/
+│  └─ROI_segmentation/
+│   ├─get_ROIbbox_from_GT.py    # train dataset의 jsons으로부터 bbox생성.
+│   ├─roi.py                    # roi관련 기본적인 유틸
+│   ├─show_bbox.ipynb           # bbox 시각화 툴
+│   └─train_roi_model.py        # ROI bbox을 crop하여 model훈련.
 │  ├─ __init__.py
 │  ├─ augmentation.py
 │  ├─ calc_metric_with_CSV.py   # 제출용 CSV로부터 DICE 계산 (experiments/logs 저장)
@@ -34,6 +41,8 @@
 │  ├─ preprocessing.py          # 데이터 전처리(train / inference 공통 적용)
 │  ├─ scheduler.py              # train.py용 scheduler
 │  ├─ test_on_validation.py     # 체크포인트를 불러와 val set에 대한 pred CSV 저장
+│  ├─ test_on_validation_for_unetpp.py    # 체크포인트를 불러와 val set에 대한 pred CSV 저장 (Wrap적용)
+│  ├─
 │  ├─ TTA.py                    # inference_with_TTA.py용 TTA 모듈
 │  └─ visualize.ipynb
 ├─ .gitignore
@@ -53,7 +62,7 @@ pip install -r requirements.txt
 
 ```
 
-### 2) 실행 단계
+### 2) 모델 학습 및 추론
 
 > **주의:** 하나의 실험 내의 모든 절차는 동일한 `.yaml` 파일을 사용해야 합니다.
 > **주의:** 반드시 프로젝트 최상위 루트 폴더에서 명령어를 입력해야 합니다.
@@ -74,7 +83,28 @@ python -m baseline.inference_with_TTA --config experiments/exp.yaml
 
 ```
 
-#### c. Validation 예측
+
+---
+### 3) 앙상블 진행
+
+다음은 학습된 모델을 바탕으로 앙상블을 하는 단계입니다.
+
+#### a. 앙상블 실행
+사전에 학습된 체크포인트 파일을 /checkpoints 으로 이동시킨 후 아래 명령어를 실행합니다.
+
+```bash
+python -m utils.ensemble_on_test --config experiments/ensemble_exp.yaml
+
+```
+
+
+
+
+### 4) validation set에 대한 metric 확인
+---
+다음은 학습된 모델을 바탕으로 validation set에 대한 성능 체크를 하는 단계입니다.
+
+#### a. 단일모델 Validation 예측
 
 검증 데이터셋에 대해 성능 측정을 위한 예측을 수행하며, `val_output_{모델이름}_fold{폴드번호}.csv`로 저장됩니다.
 
@@ -83,16 +113,26 @@ python -m utils.test_on_validation --config experiments/exp.yaml
 
 ```
 
-#### d. DICE Metric 산출
+#### b. 앙상블 모델 Validation 예측
+```bash
+python -m utils.ensemble_on_validation --config experiments/ensemble_exp0.yaml
 
-단계 **c**에서 생성된 CSV를 기반으로 이미지별/라벨별 상세 DICE 점수를 산출합니다.
+```
+
+#### c. CSV로 DICE Metric 산출
+
+앞선 단계 **a** 또는 **b** 에서 생성된 CSV를 기반으로 이미지별/라벨별 상세 DICE 점수를 산출합니다.
 
 ```bash
 python -m utils.calc_metric_with_CSV --config experiments/exp.yaml
 
 ```
 
-> ⚠️ **Note:** 현재 데이터 전처리(a 전 단계) 과정은 미구현 상태입니다.
+
+
+
+
+
 
 ---
 
