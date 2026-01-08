@@ -156,4 +156,5 @@ Test : preprocessing + TTA 적용
 
 ---
 
+# 코드 및 README 전반에 수근골 뼈에 대한 명칭을 carpel로 잘못 표기했습니다. (Carpal이 맞습니다)
 
