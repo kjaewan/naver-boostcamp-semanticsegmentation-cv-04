@@ -2,6 +2,10 @@
 
 손 골격 세그멘테이션을 위한 베이스라인 모델 학습 및 추론 파이프라인입니다.
 
+## 👥 Contributors
+
+<table align="center"> <tr> <td align="center"> <img src="https://github.com/Subakmat.png" width="90"/><br/> <b>최호준</b><br/> <a href="https://github.com/Subakmat">@Subakmat</a> </td> <td align="center"> <img src="https://github.com/YangJH01.png" width="90"/><br/> <b>양지훈</b><br/> <a href="https://github.com/YangJH01">@YangJH01</a> </td> <td align="center"> <img src="https://github.com/kjaewan.png" width="90"/><br/> <b>고재완</b><br/> <a href="https://github.com/kjaewan">@kjaewan</a> </td> <td align="center"> <img src="https://github.com/Dae0Kkomi.png" width="90"/><br/> <b>고대영</b><br/> <a href="https://github.com/Dae0Kkomi">@Dae0Kkomi</a> </td> </tr> </table>
+
 ---
 
 ## 📂 1. Project Structure
